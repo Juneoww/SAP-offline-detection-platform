@@ -1,0 +1,24 @@
+# Private keys & signing material (NEVER commit!)
+/keys/
+*.key
+*.pub
+
+# Plaintext & encrypted datasets (keep out of git source history)
+/datasets/
+/sample_encrypted/
+
+# Local runtime data & task results (may contain API keys / responses)
+/data/
+
+# Compiled binaries & release archives (distributed via GitHub Releases)
+/sap-eval-console.exe
+/sap-eval-console
+/sap-eval-console-linux-*
+/tools/
+/release/
+/dist/
+*.zip
+*.tar.gz
+*.sappack
+*.saplic
+*.xlsx

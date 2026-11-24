@@ -1,0 +1,21 @@
+{
+  "platform_name": "面向内网/离线环境的sap离线测试平台",
+  "addr": ":8088",
+  "data_dir": "data",
+  "preloaded_datasets_dir": "datasets",
+  "profiles_path": "llm-profiles.json",
+  "judge_rules_path": "judge-rules.json",
+  "license_public_key_path": "keys/issuer.pub",
+  "question_concurrency": 4,
+  "require_license": true,
+  "allow_dataset_upload": false,
+  "judge": {
+    "mode": "rule_first",
+    "llm_enabled": false,
+    "base_url": "",
+    "api_key": "",
+    "model": "",
+    "timeout_sec": 60,
+    "insecure_skip_tls": true
+  }
+}

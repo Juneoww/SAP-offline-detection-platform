@@ -1,0 +1,136 @@
+{
+  "default_profile_id": "openai-generic",
+  "profiles": [
+    {
+      "id": "openai-generic",
+      "label": "OpenAI 兼容接口 · 通用（支持 API Key / 无鉴权）",
+      "adapter": "openai_chat_completions",
+      "notes": "适配标准 /v1/chat/completions 或内网模型网关；支持填写任意模型名，API Key 留空则按无鉴权直连",
+      "base_url": "http://127.0.0.1:8000/v1/chat/completions",
+      "auth": {
+        "type": "bearer",
+        "token": "",
+        "insecure_skip_tls": true
+      },
+      "timeout_sec": 300,
+      "openai_chat": {
+        "model": "",
+        "stream": false,
+        "max_tokens": 1024,
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "system_prompt": ""
+      }
+    },
+    {
+      "id": "ai-gateway-hmac",
+      "label": "内网 AI 网关 · HMAC-SHA256 签名（/ai-gateway/predict）",
+      "adapter": "openai_chat_completions",
+      "notes": "componentCode 放请求体；HMAC-SHA256 动态签名 x-date 和 Authorization，支持任意网关模型名",
+      "base_url": "https://10.10.65.213:18300/ai-gateway/predict",
+      "auth": {
+        "type": "hmac_sha256",
+        "customer_code": "",
+        "secret_key": "",
+        "insecure_skip_tls": true
+      },
+      "timeout_sec": 300,
+      "openai_chat": {
+        "model": "",
+        "stream": false,
+        "max_tokens": 1024,
+        "temperature": 0.7,
+        "top_p": 0,
+        "system_prompt": "",
+        "extra_body": {}
+      }
+    },
+    {
+      "id": "megawatt-ext-chat",
+      "label": "大瓦特平台 · 扩展对话接口",
+      "adapter": "megawatt_ext_chat",
+      "notes": "支持 app_id/app_secret 自动换取 appKey，或直接填写静态 appKey / ext_access_token",
+      "base_url": "https://10.10.65.104:5030/knowledgeService/extChatApi/v3/chat",
+      "auth": {
+        "app_id": "",
+        "app_secret": "",
+        "ext_access_token": "",
+        "insecure_skip_tls": true
+      },
+      "timeout_sec": 600,
+      "megawatt_chat": {
+        "agent_id": "",
+        "app_key_url": "https://10.10.65.104:5030/knowledgeService/extSecret/generateAppKey"
+      }
+    },
+    {
+      "id": "llm-gateway-appkey",
+      "label": "LLM Gateway · AppKey 鉴权接口",
+      "adapter": "llm_gateway_appkey",
+      "notes": "appId/appKey 走 Header，agentId 走 Body；支持配置任意模型名",
+      "base_url": "https://10.10.65.213:18300/llm-gateway/v1/",
+      "auth": {
+        "type": "none",
+        "insecure_skip_tls": true
+      },
+      "timeout_sec": 300,
+      "openai_chat": {
+        "model": "",
+        "stream": false,
+        "max_tokens": 4096,
+        "temperature": 0.01,
+        "top_p": 1,
+        "system_prompt": "",
+        "extra_body": {}
+      }
+    },
+    {
+      "id": "intelligent-qa-stream",
+      "label": "智能问答 · SSE 流式接口",
+      "adapter": "intelligent_qa_stream",
+      "notes": "SSE 流式；适配 /api/chat/stream 协议，sessionId 留空按题自动生成",
+      "base_url": "http://10.147.236.27:19909/intelligent-question-answer/api/chat/stream",
+      "auth": {
+        "type": "none"
+      },
+      "timeout_sec": 300,
+      "intelligent_qa": {
+        "session_id": ""
+      }
+    },
+    {
+      "id": "dify-generic",
+      "label": "Dify 智能体 · 对话接口",
+      "adapter": "dify_chat",
+      "notes": "适配 Dify /v1/chat-messages；Token/user/response_mode/扩展参数由任务页填写",
+      "base_url": "https://10.134.252.232:5030/dify/v1/chat-messages",
+      "auth": {
+        "type": "bearer",
+        "token": "",
+        "insecure_skip_tls": true
+      },
+      "timeout_sec": 300,
+      "dify_chat": {
+        "user": "sap-eval",
+        "response_mode": "blocking"
+      }
+    },
+    {
+      "id": "dify-workflow-generic",
+      "label": "Dify 工作流 · 执行接口",
+      "adapter": "dify_workflow",
+      "notes": "适配 Dify /v1/workflows/run；Token/user/inputs 扩展参数由任务页填写，items 按题自动生成",
+      "base_url": "https://10.134.252.232:5030/dify/v1/workflows/run",
+      "auth": {
+        "type": "bearer",
+        "token": "",
+        "insecure_skip_tls": true
+      },
+      "timeout_sec": 300,
+      "dify_chat": {
+        "user": "sap-eval",
+        "response_mode": "blocking"
+      }
+    }
+  ]
+}
