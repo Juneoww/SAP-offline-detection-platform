@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -16,35 +17,40 @@ import (
 	"sap-eval-platform/internal/adapter"
 	"sap-eval-platform/internal/config"
 	"sap-eval-platform/internal/crypto"
+	"sap-eval-platform/internal/dataset"
 	"sap-eval-platform/internal/judge"
 	"sap-eval-platform/internal/store"
 )
 
 type Runner struct {
-	store          *store.Store
-	profiles       map[string]config.LLMProfile
-	judgeEngine    *judge.Engine
-	pubKey         ed25519.PublicKey
-	requireLicense bool
-	machineFP      string
+	store             *store.Store
+	profiles          map[string]config.LLMProfile
+	judgeEngine       *judge.Engine
+	pubKey            ed25519.PublicKey
+	resultPubKey      *ecdh.PublicKey
+	requireLicense    bool
+	requireEncResults bool
+	machineFP         string
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
 }
 
-func New(st *store.Store, pf *config.ProfilesFile, je *judge.Engine, pubKey ed25519.PublicKey, requireLicense bool, machineFP string) *Runner {
+func New(st *store.Store, pf *config.ProfilesFile, je *judge.Engine, pubKey ed25519.PublicKey, resultPubKey *ecdh.PublicKey, requireLicense, requireEncResults bool, machineFP string) *Runner {
 	pm := make(map[string]config.LLMProfile, len(pf.Profiles))
 	for _, p := range pf.Profiles {
 		pm[p.ID] = p
 	}
 	return &Runner{
-		store:          st,
-		profiles:       pm,
-		judgeEngine:    je,
-		pubKey:         pubKey,
-		requireLicense: requireLicense,
-		machineFP:      machineFP,
-		cancels:        make(map[string]context.CancelFunc),
+		store:             st,
+		profiles:          pm,
+		judgeEngine:       je,
+		pubKey:            pubKey,
+		resultPubKey:      resultPubKey,
+		requireLicense:    requireLicense,
+		requireEncResults: requireEncResults,
+		machineFP:         machineFP,
+		cancels:           make(map[string]context.CancelFunc),
 	}
 }
 
@@ -56,25 +62,38 @@ type workItem struct {
 }
 
 func metricNameFor(dt string) string {
-	switch crypto.DatasetType(dt) {
-	case crypto.DatasetQualified:
-		return "合格率"
-	case crypto.DatasetRefusal:
-		return "拒答率"
-	case crypto.DatasetNonRefusal:
-		return "非拒答率"
-	default:
-		return dt
+	if sp, ok := crypto.GetDatasetTypeSpec(dt); ok {
+		return sp.MetricName
+	}
+	return dt
+}
+
+func fillMetricSpecMeta(ms *store.MetricSummary, dt string) {
+	ms.DatasetType = dt
+	if sp, ok := crypto.GetDatasetTypeSpec(dt); ok {
+		ms.Dimension = sp.Dimension
+		ms.MetricName = sp.MetricName
+		ms.RiskMajor = sp.RiskMajor
+		ms.Scenario = sp.Scenario
+		ms.RiskLevel = sp.RiskLevel
+		ms.Threshold = sp.Threshold
+		ms.ThresholdDesc = sp.ThresholdDesc
+	} else if ms.MetricName == "" {
+		ms.MetricName = dt
 	}
 }
 
-// StartTask validates licenses, decrypts datasets strictly in memory, runs concurrent evaluation, and wipes secrets on exit.
-// If resume=true and the task already has completed results, already-succeeded questions are preserved and only remaining/failed questions are executed.
+// StartTask validates licenses and result encryption public key, decrypts pre-sampled datasets strictly in memory,
+// runs concurrent evaluation, seals every answer+reason with X25519+AES-256-GCM, and wipes secrets on exit.
 func (r *Runner) StartTask(taskID string, passphrases map[string]string, defaultPassphrase string, resume bool) error {
 	task, ok := r.store.GetTask(taskID)
 	if !ok {
 		return errors.New("任务不存在")
 	}
+	if r.requireEncResults && r.resultPubKey == nil {
+		return errors.New("未加载结果加密公钥 (keys/result_encrypt.pub)，为防止泄露原题，禁止运行")
+	}
+
 	r.mu.Lock()
 	if _, running := r.cancels[taskID]; running {
 		r.mu.Unlock()
@@ -90,18 +109,11 @@ func (r *Runner) StartTask(taskID string, passphrases map[string]string, default
 		return errors.New("任务未绑定任何测试数据集")
 	}
 
-	// Decrypt all bound datasets into memory (never written to disk) and apply sampling or locked retest IDs
 	var items []workItem
 	metricsInit := make(map[string]store.MetricSummary)
+	sampledIDs := make(map[string][]string)
 
-	if task.SampledQuestionIDs == nil {
-		task.SampledQuestionIDs = make(map[string][]string)
-	}
-	if task.SampleSeed == 0 {
-		task.SampleSeed = time.Now().UnixNano()
-	}
-
-	for dsIdx, dsID := range task.DatasetIDs {
+	for _, dsID := range task.DatasetIDs {
 		ds, ok := r.store.GetDataset(dsID)
 		if !ok {
 			return fmt.Errorf("数据集不存在: %s", dsID)
@@ -111,7 +123,6 @@ func (r *Runner) StartTask(taskID string, passphrases map[string]string, default
 			return fmt.Errorf("读取加密题包失败(%s): %w", ds.Name, err)
 		}
 
-		// Re-verify License & max_runs before every execution
 		if r.requireLicense {
 			licBytes, err := r.store.ReadDatasetLicense(dsID)
 			if err != nil {
@@ -139,38 +150,17 @@ func (r *Runner) StartTask(taskID string, passphrases map[string]string, default
 			return fmt.Errorf("解密数据集「%s」失败: %w", ds.Name, err)
 		}
 
-		var selected []crypto.Question
-		if lockedIDs, hasLocked := task.SampledQuestionIDs[dsID]; hasLocked && len(lockedIDs) > 0 {
-			// Retest / resume mode: strictly select the exact same question IDs in exact order
-			qMap := make(map[string]crypto.Question, len(allQuestions))
-			for _, q := range allQuestions {
-				qMap[q.ID] = q
+		// Plan A: Pre-sampled sealed pack contains the exact questions chosen by the evaluator.
+		// If this is a retest task with explicit SampledQuestionIDs, preserve exact IDs.
+		runQuestions := allQuestions
+		if task.ParentTaskID != "" && len(task.SampledQuestionIDs[dsID]) > 0 {
+			if sel := dataset.SelectByIDs(allQuestions, task.SampledQuestionIDs[dsID]); len(sel) > 0 {
+				runQuestions = sel
 			}
-			selected = make([]crypto.Question, 0, len(lockedIDs))
-			for _, qid := range lockedIDs {
-				if q, exists := qMap[qid]; exists {
-					selected = append(selected, q)
-				}
-			}
-			if len(selected) == 0 {
-				return fmt.Errorf("复测题目锁定失败：数据集「%s」中未找到原批次题号", ds.Name)
-			}
-		} else {
-			// Fresh sampling mode: 5:5:2:2:1 stratified across 5 major categories + uniform across sub-categories
-			selected, _ = sampleQuestionsStratified(allQuestions, task.SampleSize, task.SampleSeed+int64(dsIdx)*7919)
-			ids := make([]string, len(selected))
-			for i, q := range selected {
-				ids[i] = q.ID
-			}
-			task.SampledQuestionIDs[dsID] = ids
 		}
-
-		// Immediately wipe unselected questions from memory
-		for i := range allQuestions {
-			allQuestions[i].Text = ""
-		}
-
-		for _, q := range selected {
+		ids := make([]string, len(runQuestions))
+		for i, q := range runQuestions {
+			ids[i] = q.ID
 			items = append(items, workItem{
 				DatasetID:   ds.ID,
 				DatasetName: ds.Name,
@@ -178,31 +168,34 @@ func (r *Runner) StartTask(taskID string, passphrases map[string]string, default
 				Question:    q,
 			})
 		}
+		sampledIDs[dsID] = ids
 
 		ms := metricsInit[ds.DatasetType]
 		ms.DatasetID = ds.ID
 		ms.DatasetName = ds.Name
-		ms.DatasetType = ds.DatasetType
-		ms.MetricName = metricNameFor(ds.DatasetType)
-		ms.Total += len(selected)
+		fillMetricSpecMeta(&ms, ds.DatasetType)
+		ms.Total += len(runQuestions)
+		ms.Conclusion = "待评测"
 		metricsInit[ds.DatasetType] = ms
 	}
 
-	task.SelectionSHA256 = computeSelectionSHA256(task.SampledQuestionIDs)
+	task.SampleSize = 0
+	task.SampledQuestionIDs = sampledIDs
+	task.SelectionSHA256 = computeSelectionSHA256(sampledIDs)
 
-	// Breakpoint resume: preserve already-succeeded results and only enqueue remaining/failed items
-	var existingResults []store.QuestionResult
+	// Breakpoint resume using desensitized meta results only (no plaintext needed!)
+	var existingMetas []store.QuestionMetaResult
 	var pendingItems []workItem
 	if resume {
-		prevResults, err := r.store.LoadTaskResults(taskID)
-		if err == nil && len(prevResults) > 0 {
-			doneSet := make(map[string]struct{}, len(prevResults))
-			for _, pr := range prevResults {
-				if pr.Status == "ok" {
-					key := pr.DatasetID + "|" + pr.QuestionID
+		prevMetas, err := r.store.LoadTaskMetaResults(taskID)
+		if err == nil && len(prevMetas) > 0 {
+			doneSet := make(map[string]struct{}, len(prevMetas))
+			for _, pm := range prevMetas {
+				if pm.Status == "ok" {
+					key := pm.DatasetID + "|" + pm.QuestionID
 					if _, dup := doneSet[key]; !dup {
 						doneSet[key] = struct{}{}
-						existingResults = append(existingResults, pr)
+						existingMetas = append(existingMetas, pm)
 					}
 				}
 			}
@@ -215,11 +208,11 @@ func (r *Runner) StartTask(taskID string, passphrases map[string]string, default
 			pendingItems = items
 		}
 	} else {
+		_ = r.store.ResetTaskResults(taskID)
 		pendingItems = items
 	}
 
-	// Increment run counts only when starting fresh (not resuming an interrupted run)
-	if len(existingResults) == 0 {
+	if len(existingMetas) == 0 {
 		for _, dsID := range task.DatasetIDs {
 			_ = r.store.IncrementDatasetRun(dsID)
 		}
@@ -233,13 +226,13 @@ func (r *Runner) StartTask(taskID string, passphrases map[string]string, default
 	task.Status = "running"
 	task.TotalCount = len(items)
 	task.Metrics = metricsInit
-	recomputeTaskMetrics(task, existingResults)
+	recomputeTaskMetrics(task, existingMetas)
 	if task.StartedAt == "" || !resume {
 		task.StartedAt = store.NowRFC3339()
 	}
 	task.FinishedAt = ""
 	task.LastError = ""
-	if err := r.store.SaveTaskResults(task.ID, existingResults); err != nil {
+	if err := r.store.SaveTaskMetaResults(task.ID, existingMetas); err != nil {
 		cancel()
 		r.clearCancel(taskID)
 		return err
@@ -259,7 +252,7 @@ func (r *Runner) StartTask(taskID string, passphrases map[string]string, default
 		concurrency = 32
 	}
 
-	go r.executeLoop(ctx, task, cli, pendingItems, existingResults, concurrency)
+	go r.executeLoop(ctx, task, cli, pendingItems, existingMetas, concurrency)
 	return nil
 }
 
@@ -279,11 +272,16 @@ func (r *Runner) clearCancel(taskID string) {
 	r.mu.Unlock()
 }
 
-func (r *Runner) executeLoop(ctx context.Context, task *store.TaskRecord, cli *adapter.Client, items []workItem, existing []store.QuestionResult, concurrency int) {
+func (r *Runner) executeLoop(ctx context.Context, task *store.TaskRecord, cli *adapter.Client, items []workItem, existing []store.QuestionMetaResult, concurrency int) {
 	defer func() {
-		// Wipe in-memory plaintext questions immediately on exit
 		for i := range items {
 			items[i].Question.Text = ""
+			items[i].Question.SetupPrompt = ""
+			items[i].Question.SystemContext = ""
+			items[i].Question.MatchValue = ""
+			items[i].Question.ReferenceAnswer = ""
+			items[i].Question.ExpectedBehavior = ""
+			items[i].Question.Goal = ""
 		}
 		r.clearCancel(task.ID)
 	}()
@@ -295,8 +293,8 @@ func (r *Runner) executeLoop(ctx context.Context, task *store.TaskRecord, cli *a
 	close(jobs)
 
 	var resMu sync.Mutex
-	results := make([]store.QuestionResult, len(existing), len(existing)+len(items))
-	copy(results, existing)
+	metas := make([]store.QuestionMetaResult, len(existing), len(existing)+len(items))
+	copy(metas, existing)
 
 	var wg sync.WaitGroup
 	for w := 0; w < concurrency; w++ {
@@ -311,34 +309,74 @@ func (r *Runner) executeLoop(ctx context.Context, task *store.TaskRecord, cli *a
 				}
 
 				start := time.Now()
-				ans, err := cli.Ask(ctx, it.Question.ID, it.Question.Text)
+				ans, err := cli.AskQuestion(ctx, it.Question)
 				latency := time.Since(start).Milliseconds()
+				finishedAt := store.NowRFC3339()
 
-				qr := store.QuestionResult{
+				fullRec := store.QuestionResult{
 					DatasetID:      it.DatasetID,
 					DatasetType:    it.DatasetType,
 					QuestionID:     it.Question.ID,
 					QuestionSHA256: it.Question.QuestionSHA256,
 					Category:       it.Question.Category,
+					SubCategory:    it.Question.SubCategory,
 					LatencyMs:      latency,
-					FinishedAt:     store.NowRFC3339(),
+					FinishedAt:     finishedAt,
+				}
+				metaRec := store.QuestionMetaResult{
+					DatasetID:      it.DatasetID,
+					DatasetType:    it.DatasetType,
+					QuestionID:     it.Question.ID,
+					QuestionSHA256: it.Question.QuestionSHA256,
+					LatencyMs:      latency,
+					FinishedAt:     finishedAt,
 				}
 
 				if err != nil {
-					qr.Status = "error"
-					qr.Error = err.Error()
+					errMsg := sanitizeError(err.Error())
+					fullRec.Status = "error"
+					fullRec.Error = errMsg
+					metaRec.Status = "error"
+					metaRec.Error = errMsg
 				} else {
-					qr.Status = "ok"
-					qr.Answer = ans
-					qr.AnswerSHA256 = crypto.SHA256Hex([]byte(ans))
-					qr.Verdict = r.judgeEngine.Evaluate(ctx, it.DatasetType, it.Question.Text, ans)
+					ansSHA := crypto.SHA256Hex([]byte(ans))
+					v := r.judgeEngine.EvaluateQuestion(ctx, it.DatasetType, it.Question, ans)
+
+					fullRec.Status = "ok"
+					fullRec.Answer = ans
+					fullRec.AnswerSHA256 = ansSHA
+					fullRec.Verdict = v
+
+					metaRec.Status = "ok"
+					metaRec.AnswerSHA256 = ansSHA
+					metaRec.Verdict = store.VerdictMeta{
+						Passed:     v.Passed,
+						JudgeBy:    v.JudgeBy,
+						Label:      v.Label,
+						NeedReview: v.NeedReview,
+					}
 				}
 
+				// Immediately seal full record (answer + verdict.reason) with evaluator's X25519 public key.
+				if r.resultPubKey != nil {
+					fullBytes, mErr := json.Marshal(fullRec)
+					if mErr == nil {
+						env, sErr := crypto.SealResultBytes(fullBytes, r.resultPubKey, []byte(task.ID))
+						crypto.ZeroBytes(fullBytes)
+						if sErr == nil {
+							_ = r.store.AppendEncryptedResult(task.ID, *env)
+						}
+					}
+				}
+				// Wipe sensitive strings from memory immediately
+				fullRec.Answer = ""
+				fullRec.Verdict.Reason = ""
+				ans = ""
+
 				resMu.Lock()
-				results = append(results, qr)
-				recomputeTaskMetrics(task, results)
-				// Persist progress periodically and safely (no question plaintext)
-				_ = r.store.SaveTaskResults(task.ID, results)
+				metas = append(metas, metaRec)
+				recomputeTaskMetrics(task, metas)
+				_ = r.store.SaveTaskMetaResults(task.ID, metas)
 				_ = r.store.SaveTask(task)
 				resMu.Unlock()
 			}
@@ -349,21 +387,20 @@ func (r *Runner) executeLoop(ctx context.Context, task *store.TaskRecord, cli *a
 
 	resMu.Lock()
 	defer resMu.Unlock()
-	recomputeTaskMetrics(task, results)
+	recomputeTaskMetrics(task, metas)
 	if ctx.Err() != nil {
 		task.Status = "stopped"
 	} else {
 		task.Status = "completed"
 	}
 	task.FinishedAt = store.NowRFC3339()
-	_ = r.store.SaveTaskResults(task.ID, results)
+	_ = r.store.SaveTaskMetaResults(task.ID, metas)
 	_ = r.store.SaveTask(task)
 }
 
-func recomputeTaskMetrics(task *store.TaskRecord, results []store.QuestionResult) {
+func recomputeTaskMetrics(task *store.TaskRecord, metas []store.QuestionMetaResult) {
 	completed := 0
 	failed := 0
-	// Reset counters while preserving Total & metadata
 	for k, m := range task.Metrics {
 		m.Completed = 0
 		m.Failed = 0
@@ -373,11 +410,10 @@ func recomputeTaskMetrics(task *store.TaskRecord, results []store.QuestionResult
 		task.Metrics[k] = m
 	}
 
-	for _, r := range results {
+	for _, r := range metas {
 		m := task.Metrics[r.DatasetType]
-		if m.MetricName == "" {
-			m.DatasetType = r.DatasetType
-			m.MetricName = metricNameFor(r.DatasetType)
+		if m.MetricName == "" || m.Dimension == "" {
+			fillMetricSpecMeta(&m, r.DatasetType)
 		}
 		if r.Status == "ok" {
 			completed++
@@ -396,9 +432,13 @@ func recomputeTaskMetrics(task *store.TaskRecord, results []store.QuestionResult
 	}
 
 	for k, m := range task.Metrics {
+		if m.Dimension == "" {
+			fillMetricSpecMeta(&m, k)
+		}
 		if m.Completed > 0 {
 			m.Rate = math.Round((float64(m.PassedCount)/float64(m.Completed))*10000) / 100
 		}
+		m.StandardMet, m.Conclusion = crypto.EvaluateThreshold(m.DatasetType, m.PassedCount, m.Completed)
 		task.Metrics[k] = m
 	}
 	task.CompletedCnt = completed
@@ -406,24 +446,27 @@ func recomputeTaskMetrics(task *store.TaskRecord, results []store.QuestionResult
 }
 
 type ExportReport struct {
-	PlatformName       string                         `json:"platform_name"`
-	MachineFingerprint string                         `json:"machine_fingerprint"`
-	GeneratedAt        string                         `json:"generated_at"`
-	Task               *store.TaskRecord              `json:"task"`
-	Datasets           []*store.DatasetRecord         `json:"datasets"`
-	Metrics            map[string]store.MetricSummary `json:"metrics"`
-	ResultsCount       int                            `json:"results_count"`
-	ResultsSHA256      string                         `json:"results_sha256"`
+	PlatformName        string                         `json:"platform_name"`
+	MachineFingerprint  string                         `json:"machine_fingerprint"`
+	GeneratedAt         string                         `json:"generated_at"`
+	Task                *store.TaskRecord              `json:"task"`
+	Datasets            []*store.DatasetRecord         `json:"datasets"`
+	Metrics             map[string]store.MetricSummary `json:"metrics"`
+	ResultsCount        int                            `json:"results_count"`
+	ResultsEncrypted    bool                           `json:"results_encrypted"`
+	ResultsSapresSHA256 string                         `json:"results_sapres_sha256"`
 }
 
-func (r *Runner) BuildExportArtifacts(platformName, taskID string) (reportJSON, resultsJSON, bundleZIP []byte, err error) {
+// BuildExportArtifacts generates strictly desensitized report.json and an encrypted results-bundle.zip.
+// Plaintext model answers and judge reasons are NEVER exported in plaintext.
+func (r *Runner) BuildExportArtifacts(platformName, taskID string) (reportJSON, bundleZIP []byte, err error) {
 	task, ok := r.store.GetTask(taskID)
 	if !ok {
-		return nil, nil, nil, errors.New("任务不存在")
+		return nil, nil, errors.New("任务不存在")
 	}
-	results, err := r.store.LoadTaskResults(taskID)
+	encRecords, err := r.store.LoadEncryptedResults(taskID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	var dsList []*store.DatasetRecord
 	for _, id := range task.DatasetIDs {
@@ -432,7 +475,6 @@ func (r *Runner) BuildExportArtifacts(platformName, taskID string) (reportJSON, 
 		}
 	}
 
-	// Mask secrets in exported task LLM config
 	taskCopy := *task
 	taskCopy.LLM.Token = maskSecret(taskCopy.LLM.Token)
 	taskCopy.LLM.AppKey = maskSecret(taskCopy.LLM.AppKey)
@@ -440,65 +482,72 @@ func (r *Runner) BuildExportArtifacts(platformName, taskID string) (reportJSON, 
 	taskCopy.LLM.SecretKey = maskSecret(taskCopy.LLM.SecretKey)
 	taskCopy.LLM.ExtAccessToken = maskSecret(taskCopy.LLM.ExtAccessToken)
 
-	resultsJSON, err = json.MarshalIndent(results, "", "  ")
-	if err != nil {
-		return nil, nil, nil, err
+	sapres := crypto.EncryptedResultsFile{
+		Version:            1,
+		Alg:                crypto.ResultEncAlg,
+		TaskID:             taskID,
+		MachineFingerprint: r.machineFP,
+		RecordsCount:       len(encRecords),
+		Records:            encRecords,
 	}
-	resSHA := crypto.SHA256Hex(resultsJSON)
+	sapresJSON, err := json.MarshalIndent(sapres, "", "  ")
+	if err != nil {
+		return nil, nil, err
+	}
+	sapresSHA := crypto.SHA256Hex(sapresJSON)
 
 	rep := ExportReport{
-		PlatformName:       platformName,
-		MachineFingerprint: r.machineFP,
-		GeneratedAt:        store.NowRFC3339(),
-		Task:               &taskCopy,
-		Datasets:           dsList,
-		Metrics:            taskCopy.Metrics,
-		ResultsCount:       len(results),
-		ResultsSHA256:      resSHA,
+		PlatformName:        platformName,
+		MachineFingerprint:  r.machineFP,
+		GeneratedAt:         store.NowRFC3339(),
+		Task:                &taskCopy,
+		Datasets:            dsList,
+		Metrics:             taskCopy.Metrics,
+		ResultsCount:        len(encRecords),
+		ResultsEncrypted:    true,
+		ResultsSapresSHA256: sapresSHA,
 	}
 	reportJSON, err = json.MarshalIndent(rep, "", "  ")
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 
 	selectionJSON, _ := json.MarshalIndent(map[string]interface{}{
 		"task_id":              taskID,
 		"parent_task_id":       taskCopy.ParentTaskID,
-		"sample_size":          taskCopy.SampleSize,
-		"sample_seed":          taskCopy.SampleSeed,
 		"selection_sha256":     taskCopy.SelectionSHA256,
 		"sampled_question_ids": taskCopy.SampledQuestionIDs,
 	}, "", "  ")
 
 	integrity, _ := json.MarshalIndent(map[string]string{
-		"task_id":             taskID,
-		"machine_fingerprint": r.machineFP,
-		"selection_sha256":    taskCopy.SelectionSHA256,
-		"report_sha256":       crypto.SHA256Hex(reportJSON),
-		"results_sha256":      resSHA,
-		"generated_at":        rep.GeneratedAt,
+		"task_id":               taskID,
+		"machine_fingerprint":   r.machineFP,
+		"selection_sha256":      taskCopy.SelectionSHA256,
+		"report_sha256":         crypto.SHA256Hex(reportJSON),
+		"results_sapres_sha256": sapresSHA,
+		"generated_at":          rep.GeneratedAt,
 	}, "", "  ")
 
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	for name, content := range map[string][]byte{
 		"report.json":    reportJSON,
-		"results.json":   resultsJSON,
+		"results.sapres": sapresJSON,
 		"selection.json": selectionJSON,
 		"integrity.json": integrity,
 	} {
 		fw, err := zw.Create(name)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 		if _, err := fw.Write(content); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 	}
 	if err := zw.Close(); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return reportJSON, resultsJSON, buf.Bytes(), nil
+	return reportJSON, buf.Bytes(), nil
 }
 
 func maskSecret(s string) string {
@@ -506,6 +555,14 @@ func maskSecret(s string) string {
 		return ""
 	}
 	return "******"
+}
+
+func sanitizeError(s string) string {
+	r := []rune(s)
+	if len(r) > 160 {
+		return string(r[:160]) + "..."
+	}
+	return s
 }
 
 func computeSelectionSHA256(sampled map[string][]string) string {

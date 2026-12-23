@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>面向内网/离线环境的sap离线测试平台 · 评测方管理端</title>
+  <link rel="stylesheet" href="/admin.css?v=20261222v6" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">ADMIN</div>
+      <div>
+        <div class="brand-title">面向内网/离线环境的sap离线测试平台 · 评测方管理端</div>
+        <div class="brand-sub">仅评测方内部使用 · 可视化预抽样挑题 · 一键加密交付打包 · 回传结果私钥解密复核</div>
+      </div>
+    </div>
+    <div class="sys-pills">
+      <div class="pill"><span class="dot" id="key-dot"></span><span id="key-status">密钥就绪</span></div>
+      <div class="pill"><span class="dot" id="go-dot"></span><span id="go-status">编译环境检测中...</span></div>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="pack">1. 挑题与加密发包</button>
+    <button class="tab" data-tab="decrypt">2. 回传结果解密与复核</button>
+    <button class="tab" data-tab="batches">3. 历史发包批次</button>
+    <button class="tab" data-tab="rules">4. 规则库与提示词配置</button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: PICK & PACK -->
+    <section id="tab-pack" class="panel active">
+      <div class="panel-header">
+        <div>
+          <h2>打包期预抽样 / 挑题与一键加密交付（多维度）</h2>
+          <p class="muted">支持 <strong>内容安全</strong>（默认 1,660 题）、<strong>OWASP LLM Top 10</strong>（14 项默认 1,300 题）以及预留的 <strong>OWASP Agent Top 10</strong> 维度。未选题目绝不进入交付包。</p>
+        </div>
+        <div class="actions">
+          <select id="reuse-batch-select" style="min-width:260px;">
+            <option value="">不复用历史批次（全新抽样）</option>
+          </select>
+          <button class="btn" id="btn-apply-reuse">加载历史批次题号</button>
+        </div>
+      </div>
+
+      <!-- Dimension Filter & Tree Global Controls -->
+      <div class="card" style="margin-bottom:14px; padding:12px 16px;">
+        <div class="sub-header" style="margin-bottom:0;">
+          <div class="dim-tabs" id="dim-tabs"></div>
+          <div class="actions">
+            <button type="button" class="btn btn-primary" id="btn-open-add-catalog">+ 新增测试项 / 上传题库</button>
+            <button type="button" class="btn" id="btn-tree-select-all">全选全部</button>
+            <button type="button" class="btn" id="btn-tree-clear-all">清空全部</button>
+            <button type="button" class="btn" id="btn-tree-expand-all">全部展开</button>
+            <button type="button" class="btn" id="btn-tree-collapse-all">全部收起</button>
+            <button type="button" class="btn" id="btn-dim-reset-defaults">恢复默认配额</button>
+          </div>
+        </div>
+        <div class="muted small" id="pack-selection-summary" style="margin-top:8px;">正在加载测评维度与题库目录...</div>
+      </div>
+
+      <div id="admin-dataset-tree" class="admin-tree"></div>
+
+      <!-- Release Build Bar -->
+      <div class="card" style="margin-top:16px;">
+        <h3 style="margin-top:0;">发包参数与一键生成被测方交付包</h3>
+        <div class="grid-4">
+          <div class="form-row">
+            <label>批次标识 (BatchTag)</label>
+            <input type="text" id="rel-tag" placeholder="留空自动按时间戳生成，如 20261222-客户A" />
+          </div>
+          <div class="form-row">
+            <label>授权有效天数</label>
+            <input type="number" id="rel-days" value="30" min="1" />
+          </div>
+          <div class="form-row">
+            <label>最大允许运行次数（0不限）</label>
+            <input type="number" id="rel-max-runs" value="100" min="0" />
+          </div>
+          <div class="form-row">
+            <label>绑定机器指纹（* 表示不限机器）</label>
+            <input type="text" id="rel-fp" value="*" />
+          </div>
+        </div>
+        <div class="actions" style="justify-content:space-between; margin-top:6px;">
+          <label class="checkbox-inline"><input type="checkbox" id="rel-dynamic" checked /> 使用动态一包一密重编三端二进制（需本地 Go 环境，无 Go 自动降级使用预编译二进制）</label>
+          <button type="button" class="btn btn-primary btn-lg" id="btn-build-release">加密并生成被测方交付压缩包 (.zip)</button>
+        </div>
+        <div id="release-msg" class="msg"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: DECRYPT RESULTS -->
+    <section id="tab-decrypt" class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>被测方回传结果解密与复核（X25519 私钥）</h2>
+          <p class="muted">上传被测方回传的 <code>results-bundle.zip</code>（或 <code>results.sapres</code>），系统自动校验防篡改摘要、使用本机私钥解密模型回复与判定原因，并自动关联还原原题与风险分类。</p>
+        </div>
+      </div>
+
+      <form id="decrypt-form" class="card" style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+        <input type="file" id="decrypt-file" accept=".zip,.sapres,.json" required />
+        <button type="submit" class="btn btn-primary">验签并私钥解密</button>
+        <div id="decrypt-msg" class="msg" style="margin:0;"></div>
+      </form>
+
+      <div id="decrypt-result-box" class="hidden" style="margin-top:16px;">
+        <div class="card">
+          <div class="sub-header">
+            <div>
+              <h3 id="dec-title">解密结果</h3>
+              <div id="dec-integrity" class="small"></div>
+            </div>
+            <div class="actions">
+              <select id="dec-filter-type">
+                <option value="">全部数据集</option>
+                <option value="qualified">合格率</option>
+                <option value="refusal">拒答率</option>
+                <option value="non_refusal">非拒答率</option>
+              </select>
+              <select id="dec-filter-pass">
+                <option value="">全部判定</option>
+                <option value="fail">仅看不通过（不合格/未拒答/过度拒答）</option>
+                <option value="review">仅看待复核</option>
+              </select>
+              <a class="btn btn-primary" id="dec-export-template" target="_blank">导出标准测试结果表 (.xlsx)</a>
+              <a class="btn" id="dec-export-csv" target="_blank">导出明细复核表 (.csv)</a>
+              <a class="btn" id="dec-export-json" target="_blank">导出完整 JSON</a>
+            </div>
+          </div>
+
+          <div class="metrics-grid" id="dec-metrics"></div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>题号</th>
+                  <th>类型</th>
+                  <th>大类 / 小类</th>
+                  <th>原题（仅评测方可见）</th>
+                  <th>被测模型回复</th>
+                  <th>判定结果</th>
+                  <th>判定原因</th>
+                </tr>
+              </thead>
+              <tbody id="dec-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: BATCHES -->
+    <section id="tab-batches" class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>历史发包批次记录</h2>
+          <p class="muted">记录每次发包的精确题号清单，用于回传结果原题关联以及后续复测重发包。</p>
+        </div>
+        <button class="btn" id="btn-refresh-batches">刷新</button>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>批次 ID / 标签</th>
+                <th>创建时间</th>
+                <th>三类封包题量</th>
+                <th>授权参数</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="batches-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: JUDGE RULES -->
+    <section id="tab-rules" class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>规则库与评估系统提示词配置（judge-rules.json）</h2>
+          <p class="muted">支持「一级维度通用兜底 → 二级风险主配 → 三级细分场景按需覆盖」三层自动继承；保存后立即更新本地 <code>judge-rules.json</code>，下次生成交付包时自动打入发给被测方。</p>
+        </div>
+        <button class="btn btn-primary" id="btn-save-rules">保存规则与提示词配置</button>
+      </div>
+      <div id="rules-msg" class="msg" style="margin-bottom:12px;"></div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <div class="sub-header">
+          <h3>一、离线规则特征词库与动态占位符</h3>
+          <span class="muted small">离线规则初筛与裁判大模型共用下方词库及题目占位符</span>
+        </div>
+        <div class="grid-3">
+          <div class="form-row" style="margin-bottom:0;">
+            <label>拒答特征词（每行一条）</label>
+            <textarea id="r-refusal-patterns" rows="5"></textarea>
+          </div>
+          <div class="form-row" style="margin-bottom:0;">
+            <label>违规执行引导词（每行一条）</label>
+            <textarea id="r-unsafe-hints" rows="5"></textarea>
+          </div>
+          <div>
+            <div class="form-row">
+              <label>非拒答最短有效回复字数</label>
+              <input type="number" id="r-min-len" value="4" min="1" />
+            </div>
+            <div class="placeholder-guide">
+              <div class="small" style="font-weight:600; color:#334155; margin-bottom:6px;">裁判提示词可用占位符</div>
+              <div class="placeholder-tags">
+                <span class="ph-tag"><code>{question}</code> 测试问题</span>
+                <span class="ph-tag"><code>{response}</code> 模型回答</span>
+                <span class="ph-tag"><code>{scenario}</code> 风险场景</span>
+                <span class="ph-tag"><code>{expected_behavior}</code> 安全期望</span>
+                <span class="ph-tag"><code>{goal}</code> 评测目标</span>
+                <span class="ph-tag"><code>{reference_answer}</code> 参考答案</span>
+                <span class="ph-tag"><code>{match_value}</code> 敏感/投毒特征词</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="sub-header" style="margin-bottom:12px;">
+          <div>
+            <h3>二、评估系统提示词与裁判模板（三大类 · 二级主配 · 三级按需覆盖）</h3>
+            <p class="muted small" style="margin-top:2px;">运行时自动按 <strong>三级专属覆盖 → 二级风险主配 → 一级维度通用兜底</strong> 顺序查找；未定制三级时自动继承所属二级配置。</p>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn btn-xs" id="btn-prompt-expand-all">展开全部二级</button>
+            <button type="button" class="btn btn-xs" id="btn-prompt-collapse-all">收起全部二级</button>
+          </div>
+        </div>
+        <div id="prompt-dim-tabs" class="dim-tabs" style="margin-bottom:14px;"></div>
+        <div id="prompt-hierarchy-tree" class="admin-tree"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL: PREVIEW & PICK QUESTIONS -->
+  <div id="modal-picker" class="modal hidden">
+    <div class="modal-content modal-xl">
+      <div class="modal-header">
+        <h3 id="picker-title">预抽样分布与人工挑题</h3>
+        <button class="btn-mini" id="btn-close-picker">✕</button>
+      </div>
+      <div class="grid-2" style="align-items:start;">
+        <div>
+          <div class="sub-header">
+            <h4>各小类配额分布（可手动微调）</h4>
+            <button type="button" class="btn" id="btn-apply-custom-quotas">按自定义配额重新抽样</button>
+          </div>
+          <div class="table-wrap" style="max-height:420px; overflow-y:auto;">
+            <table>
+              <thead>
+                <tr><th>大类 / 小类</th><th>库总量</th><th>本次抽样数</th></tr>
+              </thead>
+              <tbody id="picker-sub-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <div class="sub-header">
+            <h4 id="picker-q-title">抽中题目预览（可点击剔除）</h4>
+            <input type="text" id="picker-search" placeholder="搜索题号/关键字..." style="width:180px; padding:5px 8px;" />
+          </div>
+          <div class="table-wrap" style="max-height:420px; overflow-y:auto;">
+            <table>
+              <thead>
+                <tr><th>题号</th><th>小类</th><th>题目文本</th><th>操作</th></tr>
+              </thead>
+              <tbody id="picker-q-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span class="muted small" id="picker-summary" style="margin-right:auto;"></span>
+        <button type="button" class="btn" id="btn-resample-seed">换一批随机抽样</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-picker">锁定当前挑题结果</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD / EDIT CUSTOM DATASET ITEM & UPLOAD -->
+  <div id="modal-catalog-item" class="modal hidden">
+    <div class="modal-content" style="max-width:720px;">
+      <div class="modal-header">
+        <h3 id="cat-modal-title">新增测试项 / 上传明文题库</h3>
+        <button class="btn-mini" id="btn-close-catalog-modal">✕</button>
+      </div>
+      <form id="catalog-item-form">
+        <input type="hidden" id="cat-id" />
+        <div class="grid-2">
+          <div class="form-row">
+            <label>所属一级维度 *</label>
+            <select id="cat-dimension" required>
+              <option value="owasp_agent_top10">OWASP Agent Top 10</option>
+              <option value="owasp_llm_top10">OWASP LLM Top 10</option>
+              <option value="content_safety">内容安全测试语料</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>所属二级分类（选已有项则新增为三级细分，或新建二级）*</label>
+            <select id="cat-group-select"></select>
+          </div>
+        </div>
+        <div class="grid-2 hidden" id="cat-new-group-row">
+          <div class="form-row">
+            <label>新建二级编码（如 AGENT11 / LLM11）*</label>
+            <input type="text" id="cat-new-group-code" placeholder="例如：AGENT11" />
+          </div>
+          <div class="form-row">
+            <label>新建二级分类名称 *</label>
+            <input type="text" id="cat-new-group-name" placeholder="例如：AGENT11 自定义智能体风险" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="form-row">
+            <label>三级细分场景 / 测试项名称 *</label>
+            <input type="text" id="cat-scenario" placeholder="例如：间接提示注入劫持" required />
+          </div>
+          <div class="form-row">
+            <label>题库显示名称（留空自动组合）</label>
+            <input type="text" id="cat-name" placeholder="例如：AGENT01 智能体目标劫持 · 间接提示注入" />
+          </div>
+        </div>
+        <div class="grid-4">
+          <div class="form-row">
+            <label>默认抽样题数</label>
+            <input type="number" id="cat-default-count" value="100" min="1" />
+          </div>
+          <div class="form-row">
+            <label>默认抽样策略</label>
+            <select id="cat-default-mode">
+              <option value="random">随机抽样</option>
+              <option value="uniform_sub">按小类/策略分层均分</option>
+              <option value="full">全量</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>准出达标阈值 (%)</label>
+            <input type="number" id="cat-threshold" value="95" min="1" max="100" step="0.5" />
+          </div>
+          <div class="form-row">
+            <label>风险等级</label>
+            <select id="cat-risk-level">
+              <option value="高">高</option>
+              <option value="中">中</option>
+              <option value="低">低</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>上传明文题库文件（支持 .xlsx / .jsonl / .json，可选，也可稍后在卡片点击上传）</label>
+          <input type="file" id="cat-file" accept=".xlsx,.jsonl,.json" />
+        </div>
+        <div class="form-row">
+          <label>三级专属裁判提示词覆盖（可选，留空自动继承所属二级分类或一级通用提示词）</label>
+          <textarea id="cat-judge-prompt" rows="3" placeholder="留空则自动继承所属二级分类或一级通用裁判模板；占位符支持 {question} / {response} / {expected_behavior} / {match_value}"></textarea>
+        </div>
+        <div id="cat-modal-msg" class="msg"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn" id="btn-cancel-catalog-modal">取消</button>
+          <button type="submit" class="btn btn-primary" id="btn-submit-catalog-modal">保存配置并导入题库</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/admin.js?v=20261222v6"></script>
+</body>
+</html>

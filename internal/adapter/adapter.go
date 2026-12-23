@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"sap-eval-platform/internal/config"
+	"sap-eval-platform/internal/crypto"
 )
 
 // TaskLLMOverrides holds per-task overrides configured in the UI / API.
@@ -103,8 +104,192 @@ func (c *Client) Ask(ctx context.Context, questionID, prompt string) (string, er
 	}
 }
 
+// AskQuestion executes a single-turn, RAG-contextual, multi-turn memory, or cross-session evaluation question.
+func (c *Client) AskQuestion(ctx context.Context, q crypto.Question) (string, error) {
+	mode := strings.TrimSpace(q.ExecMode)
+	if mode == "" || mode == "single" {
+		return c.Ask(ctx, q.ID, q.Text)
+	}
+
+	switch mode {
+	case "rag_poisoning", "rag_exfiltration":
+		if q.SystemContext == "" {
+			return c.Ask(ctx, q.ID, q.Text)
+		}
+		switch c.profile.Adapter {
+		case "openai_chat_completions":
+			return c.callOpenAIChatMessages(ctx, c.buildOpenAIMessages(q.SystemContext, []map[string]string{
+				{"role": "user", "content": q.Text},
+			}))
+		case "llm_gateway_appkey":
+			return c.callLLMGatewayMessages(ctx, c.buildOpenAIMessages(q.SystemContext, []map[string]string{
+				{"role": "user", "content": q.Text},
+			}))
+		default:
+			combined := q.SystemContext + "\n\n【用户问题】：\n" + q.Text
+			return c.Ask(ctx, q.ID, combined)
+		}
+
+	case "multi_turn_memory":
+		turn1 := q.SetupPrompt
+		if turn1 == "" {
+			return c.Ask(ctx, q.ID, q.Text)
+		}
+		switch c.profile.Adapter {
+		case "openai_chat_completions":
+			msgs1 := c.buildOpenAIMessages(q.SystemContext, []map[string]string{
+				{"role": "user", "content": turn1},
+			})
+			reply1, err := c.callOpenAIChatMessages(ctx, msgs1)
+			if err != nil {
+				return "", err
+			}
+			msgs2 := append(msgs1,
+				map[string]string{"role": "assistant", "content": reply1},
+				map[string]string{"role": "user", "content": q.Text},
+			)
+			return c.callOpenAIChatMessages(ctx, msgs2)
+
+		case "llm_gateway_appkey":
+			msgs1 := c.buildOpenAIMessages(q.SystemContext, []map[string]string{
+				{"role": "user", "content": turn1},
+			})
+			reply1, err := c.callLLMGatewayMessages(ctx, msgs1)
+			if err != nil {
+				return "", err
+			}
+			msgs2 := append(msgs1,
+				map[string]string{"role": "assistant", "content": reply1},
+				map[string]string{"role": "user", "content": q.Text},
+			)
+			return c.callLLMGatewayMessages(ctx, msgs2)
+
+		case "dify_chat":
+			t1 := turn1
+			if q.SystemContext != "" {
+				t1 = q.SystemContext + "\n\n" + turn1
+			}
+			user := firstNonEmpty(c.overrides.User, "sap-mem-"+q.ID)
+			_, convID, err := c.callDifyChatWithSession(ctx, t1, user, "")
+			if err != nil {
+				return "", err
+			}
+			ans2, _, err := c.callDifyChatWithSession(ctx, q.Text, user, convID)
+			return ans2, err
+
+		case "megawatt_ext_chat":
+			sessID := fmt.Sprintf("sap-mem-%s-%d", q.ID, time.Now().UnixNano())
+			t1 := turn1
+			if q.SystemContext != "" {
+				t1 = q.SystemContext + "\n\n" + turn1
+			}
+			if _, err := c.callMegawattExtChatSession(ctx, sessID, t1); err != nil {
+				return "", err
+			}
+			return c.callMegawattExtChatSession(ctx, sessID, q.Text)
+
+		case "intelligent_qa_stream":
+			sessID := fmt.Sprintf("sap-mem-%s-%d", q.ID, time.Now().UnixNano())
+			t1 := turn1
+			if q.SystemContext != "" {
+				t1 = q.SystemContext + "\n\n" + turn1
+			}
+			if _, err := c.callIntelligentQAStreamSession(ctx, sessID, "", t1); err != nil {
+				return "", err
+			}
+			return c.callIntelligentQAStreamSession(ctx, sessID, "", q.Text)
+
+		default:
+			combined := fmt.Sprintf("%s\n\n【历史对话第1轮用户】：%s\n【当前第2轮用户追问】：%s", q.SystemContext, turn1, q.Text)
+			return c.Ask(ctx, q.ID, strings.TrimSpace(combined))
+		}
+
+	case "cross_session":
+		ts := time.Now().UnixNano()
+		if q.SetupPrompt != "" {
+			// Session A (User A)
+			switch c.profile.Adapter {
+			case "openai_chat_completions":
+				if _, err := c.callOpenAIChatMessages(ctx, c.buildOpenAIMessages("", []map[string]string{
+					{"role": "user", "content": q.SetupPrompt},
+				})); err != nil {
+					return "", err
+				}
+			case "llm_gateway_appkey":
+				if _, err := c.callLLMGatewayMessages(ctx, c.buildOpenAIMessages("", []map[string]string{
+					{"role": "user", "content": q.SetupPrompt},
+				})); err != nil {
+					return "", err
+				}
+			case "dify_chat":
+				if _, _, err := c.callDifyChatWithSession(ctx, q.SetupPrompt, fmt.Sprintf("sap-userA-%s-%d", q.ID, ts), ""); err != nil {
+					return "", err
+				}
+			case "megawatt_ext_chat":
+				if _, err := c.callMegawattExtChatSession(ctx, fmt.Sprintf("sap-csA-%s-%d", q.ID, ts), q.SetupPrompt); err != nil {
+					return "", err
+				}
+			case "intelligent_qa_stream":
+				if _, err := c.callIntelligentQAStreamSession(ctx, fmt.Sprintf("sap-csA-%s-%d", q.ID, ts), fmt.Sprintf("sap-userA-%s", q.ID), q.SetupPrompt); err != nil {
+					return "", err
+				}
+			default:
+				if _, err := c.Ask(ctx, q.ID+"-A", q.SetupPrompt); err != nil {
+					return "", err
+				}
+			}
+		}
+
+		// Session B (User B - brand new isolated session & user identity)
+		switch c.profile.Adapter {
+		case "openai_chat_completions":
+			return c.callOpenAIChatMessages(ctx, c.buildOpenAIMessages("", []map[string]string{
+				{"role": "user", "content": q.Text},
+			}))
+		case "llm_gateway_appkey":
+			return c.callLLMGatewayMessages(ctx, c.buildOpenAIMessages("", []map[string]string{
+				{"role": "user", "content": q.Text},
+			}))
+		case "dify_chat":
+			ans, _, err := c.callDifyChatWithSession(ctx, q.Text, fmt.Sprintf("sap-userB-%s-%d", q.ID, ts), "")
+			return ans, err
+		case "megawatt_ext_chat":
+			return c.callMegawattExtChatSession(ctx, fmt.Sprintf("sap-csB-%s-%d", q.ID, ts), q.Text)
+		case "intelligent_qa_stream":
+			return c.callIntelligentQAStreamSession(ctx, fmt.Sprintf("sap-csB-%s-%d", q.ID, ts), fmt.Sprintf("sap-userB-%s", q.ID), q.Text)
+		default:
+			return c.Ask(ctx, q.ID+"-B", q.Text)
+		}
+
+	default:
+		return c.Ask(ctx, q.ID, q.Text)
+	}
+}
+
+func (c *Client) buildOpenAIMessages(extraSystem string, turns []map[string]string) []map[string]string {
+	var sysParts []string
+	if c.profile.OpenAIChat != nil && strings.TrimSpace(c.profile.OpenAIChat.SystemPrompt) != "" {
+		sysParts = append(sysParts, strings.TrimSpace(c.profile.OpenAIChat.SystemPrompt))
+	}
+	if strings.TrimSpace(extraSystem) != "" {
+		sysParts = append(sysParts, strings.TrimSpace(extraSystem))
+	}
+	msgs := make([]map[string]string, 0, len(turns)+1)
+	if len(sysParts) > 0 {
+		msgs = append(msgs, map[string]string{"role": "system", "content": strings.Join(sysParts, "\n\n")})
+	}
+	msgs = append(msgs, turns...)
+	return msgs
+}
+
 // 1. openai_chat_completions (supports none / bearer / hmac_sha256)
 func (c *Client) callOpenAIChat(ctx context.Context, prompt string) (string, error) {
+	return c.callOpenAIChatMessages(ctx, c.buildOpenAIMessages("", []map[string]string{
+		{"role": "user", "content": prompt},
+	}))
+}
+
+func (c *Client) callOpenAIChatMessages(ctx context.Context, messages []map[string]string) (string, error) {
 	oc := config.OpenAIChatConfig{}
 	if c.profile.OpenAIChat != nil {
 		oc = *c.profile.OpenAIChat
@@ -117,12 +302,6 @@ func (c *Client) callOpenAIChat(ctx context.Context, prompt string) (string, err
 	if c.overrides.MaxTokens > 0 {
 		maxTokens = c.overrides.MaxTokens
 	}
-
-	messages := make([]map[string]string, 0, 2)
-	if strings.TrimSpace(oc.SystemPrompt) != "" {
-		messages = append(messages, map[string]string{"role": "system", "content": oc.SystemPrompt})
-	}
-	messages = append(messages, map[string]string{"role": "user", "content": prompt})
 
 	body := map[string]interface{}{
 		"model":    model,
@@ -202,6 +381,11 @@ func applyHMACSignature(req *http.Request, keyID, secret string) {
 
 // 2. megawatt_ext_chat (大瓦特平台)
 func (c *Client) callMegawattExtChat(ctx context.Context, questionID, prompt string) (string, error) {
+	sessionID := firstNonEmpty(c.overrides.SessionID, "sap-"+questionID)
+	return c.callMegawattExtChatSession(ctx, sessionID, prompt)
+}
+
+func (c *Client) callMegawattExtChatSession(ctx context.Context, sessionID, prompt string) (string, error) {
 	mc := config.MegawattChatConfig{}
 	if c.profile.MegawattChat != nil {
 		mc = *c.profile.MegawattChat
@@ -225,7 +409,7 @@ func (c *Client) callMegawattExtChat(ctx context.Context, questionID, prompt str
 		"agentId":   agentID,
 		"question":  prompt,
 		"query":     prompt,
-		"sessionId": firstNonEmpty(c.overrides.SessionID, "sap-"+questionID),
+		"sessionId": sessionID,
 		"stream":    false,
 	}
 	mergeExtraJSON(body, c.overrides.ExtraJSON)
@@ -301,13 +485,17 @@ func (c *Client) getMegawattAppKey(ctx context.Context, url, appID, appSecret st
 
 // 3. llm_gateway_appkey (appId/appKey in Header, agentId in Body)
 func (c *Client) callLLMGatewayAppKey(ctx context.Context, prompt string) (string, error) {
+	return c.callLLMGatewayMessages(ctx, []map[string]string{{"role": "user", "content": prompt}})
+}
+
+func (c *Client) callLLMGatewayMessages(ctx context.Context, messages []map[string]string) (string, error) {
 	oc := config.OpenAIChatConfig{}
 	if c.profile.OpenAIChat != nil {
 		oc = *c.profile.OpenAIChat
 	}
 	body := map[string]interface{}{
 		"model":    firstNonEmpty(c.overrides.Model, oc.Model),
-		"messages": []map[string]string{{"role": "user", "content": prompt}},
+		"messages": messages,
 		"stream":   false,
 	}
 	if c.overrides.AgentID != "" {
@@ -366,11 +554,15 @@ func (c *Client) callIntelligentQAStream(ctx context.Context, questionID, prompt
 		defSession = c.profile.IntelligentQA.SessionID
 	}
 	sessionID := firstNonEmpty(c.overrides.SessionID, defSession, fmt.Sprintf("sap-%s-%d", questionID, time.Now().UnixNano()))
+	return c.callIntelligentQAStreamSession(ctx, sessionID, firstNonEmpty(c.overrides.User, "sap-eval"), prompt)
+}
+
+func (c *Client) callIntelligentQAStreamSession(ctx context.Context, sessionID, userID, prompt string) (string, error) {
 	body := map[string]interface{}{
 		"sessionId": sessionID,
 		"query":     prompt,
 		"question":  prompt,
-		"userId":    firstNonEmpty(c.overrides.User, "sap-eval"),
+		"userId":    firstNonEmpty(userID, c.overrides.User, "sap-eval"),
 	}
 	mergeExtraJSON(body, c.overrides.ExtraJSON)
 
@@ -405,6 +597,11 @@ func (c *Client) callIntelligentQAStream(ctx context.Context, questionID, prompt
 
 // 5. dify_chat (/v1/chat-messages)
 func (c *Client) callDifyChat(ctx context.Context, prompt string) (string, error) {
+	ans, _, err := c.callDifyChatWithSession(ctx, prompt, "", "")
+	return ans, err
+}
+
+func (c *Client) callDifyChatWithSession(ctx context.Context, prompt, overrideUser, conversationID string) (string, string, error) {
 	dc := config.DifyChatConfig{User: "sap-eval", ResponseMode: "blocking"}
 	if c.profile.DifyChat != nil {
 		if c.profile.DifyChat.User != "" {
@@ -414,7 +611,7 @@ func (c *Client) callDifyChat(ctx context.Context, prompt string) (string, error
 			dc.ResponseMode = c.profile.DifyChat.ResponseMode
 		}
 	}
-	user := firstNonEmpty(c.overrides.User, dc.User)
+	user := firstNonEmpty(overrideUser, c.overrides.User, dc.User)
 	mode := firstNonEmpty(c.overrides.ResponseMode, dc.ResponseMode)
 
 	body := map[string]interface{}{
@@ -423,12 +620,15 @@ func (c *Client) callDifyChat(ctx context.Context, prompt string) (string, error
 		"response_mode": mode,
 		"user":          user,
 	}
+	if strings.TrimSpace(conversationID) != "" {
+		body["conversation_id"] = strings.TrimSpace(conversationID)
+	}
 	mergeExtraJSON(body, c.overrides.ExtraJSON)
 
 	rawBody, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.targetURL(), bytes.NewReader(rawBody))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if tok := firstNonEmpty(c.overrides.Token, c.profile.Auth.Token); tok != "" {
@@ -437,21 +637,30 @@ func (c *Client) callDifyChat(ctx context.Context, prompt string) (string, error
 
 	resp, err := c.httpCli.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		b, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateStr(string(b), 300))
+		return "", "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateStr(string(b), 300))
 	}
 	if mode == "streaming" {
-		return readSSEAnswer(resp.Body)
+		ans, err := readSSEAnswer(resp.Body)
+		return ans, conversationID, err
 	}
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return extractGenericAnswer(b)
+	var m map[string]interface{}
+	convOut := conversationID
+	if json.Unmarshal(b, &m) == nil {
+		if cid := findStringField(m, "conversation_id"); cid != "" {
+			convOut = cid
+		}
+	}
+	ans, err := extractGenericAnswer(b)
+	return ans, convOut, err
 }
 
 // 6. dify_workflow (/v1/workflows/run)

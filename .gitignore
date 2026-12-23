@@ -9,6 +9,7 @@
 
 # Local runtime data & task results (may contain API keys / responses)
 /data/
+/admin_data/
 
 # Compiled binaries & release archives (distributed via GitHub Releases)
 /sap-eval-console.exe
@@ -21,4 +22,5 @@
 *.tar.gz
 *.sappack
 *.saplic
+*.sapres
 *.xlsx

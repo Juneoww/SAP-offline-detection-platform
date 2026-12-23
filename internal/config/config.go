@@ -30,17 +30,20 @@ type JudgeRules struct {
 }
 
 type AppConfig struct {
-	PlatformName         string      `json:"platform_name"`
-	Addr                 string      `json:"addr"`
-	DataDir              string      `json:"data_dir"`
-	PreloadedDatasetsDir string      `json:"preloaded_datasets_dir"`
-	ProfilesPath         string      `json:"profiles_path"`
-	JudgeRulesPath       string      `json:"judge_rules_path"`
-	LicensePublicKeyPath string      `json:"license_public_key_path"`
-	QuestionConcurrency  int         `json:"question_concurrency"`
-	RequireLicense       bool        `json:"require_license"`
-	AllowDatasetUpload   bool        `json:"allow_dataset_upload"` // false for tested party delivery (read-only built-in datasets)
-	Judge                JudgeConfig `json:"judge"`
+	PlatformName            string      `json:"platform_name"`
+	Addr                    string      `json:"addr"`
+	DataDir                 string      `json:"data_dir"`
+	PreloadedDatasetsDir    string      `json:"preloaded_datasets_dir"`
+	ProfilesPath            string      `json:"profiles_path"`
+	JudgeRulesPath          string      `json:"judge_rules_path"`
+	CustomCatalogPath       string      `json:"custom_catalog_path"`
+	LicensePublicKeyPath    string      `json:"license_public_key_path"`
+	ResultPublicKeyPath     string      `json:"result_public_key_path"`
+	QuestionConcurrency     int         `json:"question_concurrency"`
+	RequireLicense          bool        `json:"require_license"`
+	RequireEncryptedResults bool        `json:"require_encrypted_results"`
+	AllowDatasetUpload      bool        `json:"allow_dataset_upload"` // always false for tested party
+	Judge                   JudgeConfig `json:"judge"`
 }
 
 type AuthConfig struct {
@@ -123,6 +126,12 @@ func LoadConfig(path string) (*AppConfig, error) {
 	}
 	if cfg.JudgeRulesPath == "" {
 		cfg.JudgeRulesPath = "judge-rules.json"
+	}
+	if cfg.CustomCatalogPath == "" {
+		cfg.CustomCatalogPath = "custom-catalog.json"
+	}
+	if cfg.ResultPublicKeyPath == "" {
+		cfg.ResultPublicKeyPath = "keys/result_encrypt.pub"
 	}
 	if cfg.QuestionConcurrency <= 0 {
 		cfg.QuestionConcurrency = 4

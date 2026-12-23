@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"flag"
 	"fmt"
@@ -33,6 +34,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("加载配置失败: %v", err)
 	}
+	if cfg.CustomCatalogPath != "" {
+		if err := crypto.LoadCustomCatalog(cfg.CustomCatalogPath); err != nil {
+			log.Printf("[CATALOG] 加载扩展目录配置失败 (%s): %v", cfg.CustomCatalogPath, err)
+		} else if _, statErr := os.Stat(cfg.CustomCatalogPath); statErr == nil {
+			log.Printf("[CATALOG] 已加载扩展测评目录配置: %s", cfg.CustomCatalogPath)
+		}
+	}
 	profiles, err := config.LoadProfiles(cfg.ProfilesPath)
 	if err != nil {
 		log.Fatalf("加载模型档案失败: %v", err)
@@ -44,7 +52,17 @@ func main() {
 			pubKey = k
 			log.Printf("[SECURITY] 已加载 Ed25519 License 签发公钥: %s", cfg.LicensePublicKeyPath)
 		} else if cfg.RequireLicense {
-			log.Printf("[WARN] 未加载到公钥 (%s): %v；启用 License 校验时上传将被拒绝，请先放置 issuer.pub", cfg.LicensePublicKeyPath, err)
+			log.Printf("[WARN] 未加载到 License 公钥 (%s): %v", cfg.LicensePublicKeyPath, err)
+		}
+	}
+
+	var resultPubKey *ecdh.PublicKey
+	if cfg.ResultPublicKeyPath != "" {
+		if rk, err := crypto.LoadResultPublicKey(cfg.ResultPublicKeyPath); err == nil {
+			resultPubKey = rk
+			log.Printf("[SECURITY] 已加载 X25519 结果加密公钥: %s（结果将强制非对称加密，仅评测方私钥可解密）", cfg.ResultPublicKeyPath)
+		} else if cfg.RequireEncryptedResults {
+			log.Printf("[WARN] 未加载到结果加密公钥 (%s): %v；为防止泄题，任务启动将被拦截", cfg.ResultPublicKeyPath, err)
 		}
 	}
 
@@ -63,8 +81,9 @@ func main() {
 			log.Printf("[JUDGE] 未找到外部规则配置 %s，使用内置默认规则: %v", cfg.JudgeRulesPath, err)
 		}
 	}
-	rn := runner.New(st, profiles, je, pubKey, cfg.RequireLicense, machine.Fingerprint)
-	srv := server.New(cfg, profiles, st, rn, je, pubKey, *webDir)
+
+	rn := runner.New(st, profiles, je, pubKey, resultPubKey, cfg.RequireLicense, cfg.RequireEncryptedResults, machine.Fingerprint)
+	srv := server.New(cfg, profiles, st, rn, je, pubKey, resultPubKey, *webDir)
 
 	if cfg.PreloadedDatasetsDir != "" {
 		loaded, errs := srv.AutoLoadDatasets(cfg.PreloadedDatasetsDir)
@@ -77,11 +96,11 @@ func main() {
 	}
 
 	log.Printf("============================================================")
-	log.Printf(" %s", cfg.PlatformName)
+	log.Printf(" %s（被测方只读盲测端）", cfg.PlatformName)
 	log.Printf(" 监听地址: http://localhost%s", cfg.Addr)
 	log.Printf(" 本机指纹: %s", machine.Fingerprint)
 	log.Printf(" 模型档案: %d 个预置档案（6类适配器）", len(profiles.Profiles))
-	log.Printf(" License强校验: %v | 公钥状态: %v", cfg.RequireLicense, len(pubKey) == ed25519.PublicKeySize)
+	log.Printf(" License强校验: %v | 结果公钥加密: %v", len(pubKey) == ed25519.PublicKeySize, resultPubKey != nil)
 	log.Printf("============================================================")
 
 	if err := http.ListenAndServe(cfg.Addr, srv.Handler()); err != nil {

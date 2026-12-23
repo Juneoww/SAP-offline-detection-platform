@@ -1,0 +1,16 @@
+{
+  "addr": ":8089",
+  "datasets_dir": "datasets",
+  "owasp_llm_dir": "C:\\Users\\52223\\Desktop\\AI文档\\数据集\\owasp\\v1.0",
+  "admin_data_dir": "admin_data",
+  "release_dir": "release",
+  "keys_dir": "keys",
+  "judge_rules_path": "judge-rules.json",
+  "profiles_path": "llm-profiles.json",
+  "go_exe": "D:\\June\\E\\dev\\Anaconda\\envs\\sap_owasp_env\\go\\bin\\go.exe",
+  "defaults": {
+    "qualified_count": 1000,
+    "refusal_count": 360,
+    "non_refusal_count": 300
+  }
+}

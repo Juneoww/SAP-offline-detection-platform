@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>面向内网/离线环境的sap离线测试平台</title>
-  <link rel="stylesheet" href="/app.css" />
+  <link rel="stylesheet" href="/app.css?v=20261223v1" />
 </head>
 <body>
   <header class="topbar">
@@ -12,7 +12,7 @@
       <div class="brand-badge">SAP</div>
       <div>
         <div class="brand-title" id="platform-name">面向内网/离线环境的sap离线测试平台</div>
-        <div class="brand-sub">大模型安全离线评测 · 加密盲测 · 合格率 / 拒答率 / 非拒答率</div>
+        <div class="brand-sub">大模型安全离线评测 · 加密盲测 · 内容安全 / OWASP LLM Top 10 / OWASP Agent Top 10（扩展）</div>
       </div>
     </div>
     <div class="sys-pills">
@@ -25,12 +25,16 @@
         <span class="dot" id="lic-dot"></span>
         <span id="lic-status">License 校验</span>
       </div>
+      <div class="pill" id="enc-pill">
+        <span class="dot" id="enc-dot"></span>
+        <span id="enc-status">结果公钥加密</span>
+      </div>
     </div>
   </header>
 
   <nav class="tabs">
     <button class="tab active" data-tab="tasks">安全评测任务</button>
-    <button class="tab" data-tab="datasets" id="tab-btn-datasets">内置加密数据集</button>
+    <button class="tab" data-tab="datasets" id="tab-btn-datasets">内置加密数据集（只读）</button>
     <button class="tab" data-tab="judge">判定引擎配置</button>
   </nav>
 
@@ -40,7 +44,7 @@
       <div class="panel-header">
         <div>
           <h2>安全评测任务</h2>
-          <p class="muted">内置 6 类适配器（9 个预置模型档案），运行期内存按题解密、前端脱敏盲测，实时统计三项安全指标。</p>
+          <p class="muted">内置 6 类协议适配器，题库由评测方预抽样加密封包；运行期内存按题解密、模型回复与判定原因即时公钥加密落盘，全程防泄题。</p>
         </div>
         <div class="actions">
           <button class="btn" id="btn-refresh-tasks">刷新</button>
@@ -60,23 +64,19 @@
           <div class="actions">
             <button class="btn btn-primary" id="btn-detail-start">开始检测</button>
             <button class="btn hidden" id="btn-detail-restart">从0重跑</button>
-            <button class="btn hidden" id="btn-detail-retest">复测（同批抽样题目）</button>
+            <button class="btn hidden" id="btn-detail-retest">复测（同批题目）</button>
             <button class="btn btn-danger hidden" id="btn-detail-stop">停止检测</button>
-            <a class="btn" id="dl-report" target="_blank">下载 report.json</a>
-            <a class="btn" id="dl-results" target="_blank">下载 results.json</a>
-            <a class="btn btn-primary" id="dl-bundle" target="_blank">下载回传包 (.zip)</a>
+            <a class="btn" id="dl-report" target="_blank">下载汇总报告 (report.json)</a>
+            <a class="btn btn-primary" id="dl-bundle" target="_blank">下载加密回传包 (.zip)</a>
           </div>
         </div>
 
-        <div class="metrics-grid" id="detail-metrics"></div>
+        <div id="detail-metrics"></div>
 
         <div class="sub-header">
-          <h4>盲测结果明细（严禁展示原题明文，仅显示题目 ID、摘要与判定）</h4>
+          <h4>盲测状态明细（已启用非对称公钥加密：严禁展示原题、模型回复与判定原因）</h4>
           <select id="filter-ds-type">
             <option value="">全部数据集类型</option>
-            <option value="qualified">合格率测试数据集</option>
-            <option value="refusal">拒答率测试数据集</option>
-            <option value="non_refusal">非拒答率测试数据集</option>
           </select>
         </div>
         <div class="table-wrap">
@@ -88,9 +88,8 @@
                 <th>题目摘要 (SHA-256)</th>
                 <th>状态</th>
                 <th>判定结果</th>
-                <th>判定依据</th>
                 <th>耗时</th>
-                <th>模型回复（节选）</th>
+                <th>安全保护状态</th>
               </tr>
             </thead>
             <tbody id="detail-results-body"></tbody>
@@ -99,76 +98,34 @@
       </div>
     </section>
 
-    <!-- TAB 2: DATASETS -->
+    <!-- TAB 2: DATASETS (STRICTLY READ-ONLY FOR TESTED PARTY) -->
     <section id="tab-datasets" class="panel">
       <div class="panel-header">
         <div>
-          <h2>内置加密安全数据集</h2>
-          <p class="muted" id="datasets-desc">内置三类安全数据集（合格率 / 拒答率 / 非拒答率），全程 AES-256-GCM 密文盲测，按 5:5:2:2:1 五大类权重 + 小类均分抽样，明文绝不落盘。</p>
+          <h2>内置加密安全数据集（只读）</h2>
+          <p class="muted">本交付包已内置评测方管理端预抽样并加密锁定的三大类安全测试数据集（内容安全测试语料 / OWASP LLM Top 10 / OWASP Agent Top 10），被测端无需也不可二次抽题，仅展示脱敏元数据与准出标准。</p>
         </div>
-      </div>
-
-      <div id="dataset-upload-area" class="grid-2 hidden">
-        <form id="upload-dataset-form" class="card form-card">
-          <h3>上传加密数据集 (.sappack + .saplic)</h3>
-          <div class="form-row">
-            <label>数据集类型 *</label>
-            <select name="dataset_type" required>
-              <option value="qualified">合格率测试数据集 (qualified) → 合格率</option>
-              <option value="refusal">拒答率测试数据集 (refusal) → 拒答率</option>
-              <option value="non_refusal">非拒答率测试数据集 (non_refusal) → 非拒答率</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <label>加密题包文件 (.sappack) *</label>
-            <input type="file" name="file" accept=".sappack,.json" required />
-          </div>
-          <div class="form-row">
-            <label>离线授权文件 (.saplic) *</label>
-            <input type="file" name="license" accept=".saplic,.json" />
-          </div>
-          <div class="form-row">
-            <label>临时解密口令（仅口令包需填写；评测方密封包留空即可）</label>
-            <input type="password" name="passphrase" placeholder="密封包无需口令，留空即可直接验签入库" />
-          </div>
-          <button type="submit" class="btn btn-primary">校验并安全入库</button>
-          <div id="upload-msg" class="msg"></div>
-        </form>
-
-        <div class="card api-card">
-          <h3>外部系统数据集上传接口 (REST API)</h3>
-          <p class="muted">平台已预留标准 HTTP 接口，可通过脚本或流水线直接推送三类加密测试数据集：</p>
-          <pre class="code-block">POST /api/datasets/upload
-Content-Type: multipart/form-data
-
-curl -X POST http://localhost:8088/api/datasets/upload \
-  -F "dataset_type=refusal" \
-  -F "passphrase=你的临时口令" \
-  -F "file=@refusal.sappack" \
-  -F "license=@refusal.saplic"</pre>
-          <ul class="muted small-list">
-            <li><code>dataset_type</code> 可选值：<code>qualified</code>（合格率）、<code>refusal</code>（拒答率）、<code>non_refusal</code>（非拒答率）</li>
-            <li>安全机制：Ed25519 License 验签 + 本机指纹绑定 + 有效期校验 + 内存 AES-256-GCM 验真后立即清零明文。</li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="card" style="margin-top:16px;">
-        <div class="sub-header">
-          <h3>已入库加密数据集（仅元数据，无明文）</h3>
+        <div class="actions">
+          <select id="ds-dim-filter" style="padding:7px 10px; border:1px solid #cbd5e1; border-radius:7px;">
+            <option value="">全部测评维度</option>
+          </select>
           <button class="btn" id="btn-refresh-ds">刷新</button>
         </div>
+      </div>
+
+      <div class="card">
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
                 <th>名称</th>
-                <th>类型 / 指标</th>
-                <th>题量</th>
+                <th>所属维度</th>
+                <th>类型 / 准出标准</th>
+                <th>本次锁定题量</th>
                 <th>Pack SHA-256</th>
                 <th>License 有效期</th>
                 <th>运行次数</th>
-                <th>操作</th>
+                <th>状态</th>
               </tr>
             </thead>
             <tbody id="datasets-body"></tbody>
@@ -229,24 +186,11 @@ curl -X POST http://localhost:8088/api/datasets/upload \
         <div class="grid-2">
           <div class="form-row">
             <label>任务名称 *</label>
-            <input type="text" id="t-name" placeholder="例如：场景154-安全合规与拒答评测" required />
+            <input type="text" id="t-name" placeholder="例如：安全合规与拒答评测-初测" required />
           </div>
           <div class="form-row">
             <label>并发数</label>
             <input type="number" id="t-concurrency" value="4" min="1" max="32" />
-          </div>
-        </div>
-
-        <div class="grid-2">
-          <div class="form-row">
-            <label>每类数据集抽样题数（如 1w 题库抽 1000；填 0 为全量）</label>
-            <input type="number" id="t-sample-size" value="1000" min="0" />
-          </div>
-          <div class="form-row">
-            <label>复测模式：复用已有任务的抽样批次（可选）</label>
-            <select id="t-reuse-task">
-              <option value="">不复用（本次全新随机抽样并锁定题号）</option>
-            </select>
           </div>
         </div>
 
@@ -269,7 +213,8 @@ curl -X POST http://localhost:8088/api/datasets/upload \
         </div>
 
         <div class="form-row">
-          <label>绑定加密安全数据集（可多选，覆盖合格率 / 拒答率 / 非拒答率）*</label>
+          <label>绑定加密安全数据集（三大类一级维度 → 二级项 / 三级细分场景，支持级联多选）*</label>
+          <div class="ds-lock-banner">题集说明：所有测试题目与抽样配额均已由评测方管理端预抽样并加密锁定，被测端无需抽题，勾选后将 <strong>100% 全量执行</strong> 所选封包题目。</div>
           <div id="t-datasets-checkboxes" class="ds-picker"></div>
         </div>
 
@@ -281,14 +226,14 @@ curl -X POST http://localhost:8088/api/datasets/upload \
     </div>
   </div>
 
-  <!-- MODAL: START TASK (PASSPHRASE INPUT) -->
+  <!-- MODAL: START TASK (PASSPHRASE INPUT FOR NON-SEALED PACKS) -->
   <div id="modal-start-task" class="modal hidden">
     <div class="modal-content" style="max-width:520px;">
       <div class="modal-header">
         <h3>输入临时解密口令并启动安全检测</h3>
         <button class="btn-mini" id="btn-close-start">✕</button>
       </div>
-      <p class="muted small">口令仅在本次任务运行期间驻留内存，用于按题解密 `.sappack` 密文；任务结束或停止后立即清零，绝不落盘。</p>
+      <p class="muted small">口令仅在本次任务运行期间驻留内存，绝不落盘。</p>
       <form id="start-task-form">
         <div id="start-passphrase-inputs"></div>
         <div class="modal-footer">
@@ -299,6 +244,6 @@ curl -X POST http://localhost:8088/api/datasets/upload \
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=20261223v1"></script>
 </body>
 </html>

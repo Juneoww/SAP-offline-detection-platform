@@ -19,9 +19,13 @@ Write-Host "Building sap-eval-console-linux-arm64 (linux/arm64)..."
 $env:GOOS = "linux"; $env:GOARCH = "arm64"
 & $GoExe build -ldflags="-s -w" -o "sap-eval-console-linux-arm64" ./cmd/sap-eval-console
 
-Write-Host "Building sap-pack-tool.exe (windows/amd64, internal issuing CLI)..."
+Write-Host "Building tools/sap-pack-tool.exe (internal issuing CLI)..."
 $env:GOOS = "windows"; $env:GOARCH = "amd64"
 & $GoExe build -ldflags="-s -w" -o "tools/sap-pack-tool.exe" ./cmd/sap-pack-tool
 
+Write-Host "Building tools/sap-admin-console.exe (internal evaluator web UI)..."
+$env:GOOS = "windows"; $env:GOARCH = "amd64"
+& $GoExe build -ldflags="-s -w" -o "tools/sap-admin-console.exe" ./cmd/sap-admin-console
+
 Write-Host "All binaries built successfully!"
-Get-ChildItem sap-eval-console*, tools\sap-pack-tool.exe | Select-Object Name, Length | Format-Table -AutoSize
+Get-ChildItem sap-eval-console*, tools\sap-pack-tool.exe, tools\sap-admin-console.exe | Select-Object Name, Length | Format-Table -AutoSize

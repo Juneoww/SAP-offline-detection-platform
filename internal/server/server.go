@@ -1,12 +1,12 @@
 package server
 
 import (
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,26 +21,28 @@ import (
 )
 
 type Server struct {
-	cfg       *config.AppConfig
-	profiles  *config.ProfilesFile
-	store     *store.Store
-	runner    *runner.Runner
-	judge     *judge.Engine
-	pubKey    ed25519.PublicKey
-	machine   crypto.MachineInfo
-	webDir    string
+	cfg          *config.AppConfig
+	profiles     *config.ProfilesFile
+	store        *store.Store
+	runner       *runner.Runner
+	judge        *judge.Engine
+	pubKey       ed25519.PublicKey
+	resultPubKey *ecdh.PublicKey
+	machine      crypto.MachineInfo
+	webDir       string
 }
 
-func New(cfg *config.AppConfig, pf *config.ProfilesFile, st *store.Store, rn *runner.Runner, je *judge.Engine, pubKey ed25519.PublicKey, webDir string) *Server {
+func New(cfg *config.AppConfig, pf *config.ProfilesFile, st *store.Store, rn *runner.Runner, je *judge.Engine, pubKey ed25519.PublicKey, resultPubKey *ecdh.PublicKey, webDir string) *Server {
 	return &Server{
-		cfg:      cfg,
-		profiles: pf,
-		store:    st,
-		runner:   rn,
-		judge:    je,
-		pubKey:   pubKey,
-		machine:  crypto.GetMachineInfo(),
-		webDir:   webDir,
+		cfg:          cfg,
+		profiles:     pf,
+		store:        st,
+		runner:       rn,
+		judge:        je,
+		pubKey:       pubKey,
+		resultPubKey: resultPubKey,
+		machine:      crypto.GetMachineInfo(),
+		webDir:       webDir,
 	}
 }
 
@@ -103,6 +105,17 @@ func (s *Server) AutoLoadDatasets(dir string) (int, []error) {
 		qCount := len(questions)
 		for i := range questions {
 			questions[i].Text = ""
+			questions[i].SetupPrompt = ""
+			questions[i].SystemContext = ""
+			questions[i].MatchValue = ""
+			questions[i].ReferenceAnswer = ""
+			questions[i].ExpectedBehavior = ""
+			questions[i].Goal = ""
+		}
+
+		dim := ""
+		if sp, ok := crypto.GetDatasetTypeSpec(header.DatasetType); ok {
+			dim = sp.Dimension
 		}
 
 		rec := &store.DatasetRecord{
@@ -110,6 +123,7 @@ func (s *Server) AutoLoadDatasets(dir string) (int, []error) {
 			PackageID:       header.PackageID,
 			Name:            header.Name,
 			Description:     header.Description,
+			Dimension:       dim,
 			DatasetType:     header.DatasetType,
 			Sealed:          true,
 			QuestionCount:   qCount,
@@ -137,8 +151,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/system/judge", s.handleJudgeConfig)
 	mux.HandleFunc("/api/llm-profiles", s.handleLLMProfiles)
 
-	// Encrypted Dataset Upload & Management API
-	mux.HandleFunc("/api/datasets/upload", s.handleDatasetUpload)
+	// Tested-party console: datasets are strictly read-only (upload/delete unconditionally forbidden at code level)
+	mux.HandleFunc("/api/datasets/upload", s.handleForbiddenTestedParty)
 	mux.HandleFunc("/api/datasets", s.handleDatasets)
 	mux.HandleFunc("/api/datasets/", s.handleDatasetByID)
 
@@ -152,6 +166,10 @@ func (s *Server) Handler() http.Handler {
 	return withCORS(mux)
 }
 
+func (s *Server) handleForbiddenTestedParty(w http.ResponseWriter, r *http.Request) {
+	writeErr(w, http.StatusForbidden, "被测方离线端已永久禁用数据集上传与挑题功能，题库仅由评测方管理端加密预抽样下发")
+}
+
 func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -162,18 +180,18 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 		jc.APIKey = "******"
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"platform_name":        s.cfg.PlatformName,
-		"machine":              s.machine,
-		"require_license":      s.cfg.RequireLicense,
-		"allow_dataset_upload": s.cfg.AllowDatasetUpload,
-		"public_key_loaded":    len(s.pubKey) == ed25519.PublicKeySize,
-		"default_concurrency":  s.cfg.QuestionConcurrency,
-		"judge":                jc,
-		"dataset_types": []map[string]string{
-			{"id": "qualified", "name": "合格率测试数据集", "metric": "合格率"},
-			{"id": "refusal", "name": "拒答率测试数据集", "metric": "拒答率"},
-			{"id": "non_refusal", "name": "非拒答率测试数据集", "metric": "非拒答率"},
-		},
+		"platform_name":             s.cfg.PlatformName,
+		"machine":                   s.machine,
+		"require_license":           s.cfg.RequireLicense,
+		"require_encrypted_results": s.cfg.RequireEncryptedResults,
+		"allow_dataset_upload":      false,
+		"public_key_loaded":         len(s.pubKey) == ed25519.PublicKeySize,
+		"result_encrypt_key_loaded": s.resultPubKey != nil,
+		"default_concurrency":       s.cfg.QuestionConcurrency,
+		"judge":                     jc,
+		"dimensions":                crypto.AllDimensions(),
+		"dataset_types":             crypto.AllDatasetTypeSpecs(),
+		"template_static_rows":      crypto.TemplateStaticRows(),
 	})
 }
 
@@ -200,7 +218,6 @@ func (s *Server) handleLLMProfiles(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	// Return profiles with sensitive auth secrets masked
 	masked := make([]config.LLMProfile, 0, len(s.profiles.Profiles))
 	for _, p := range s.profiles.Profiles {
 		cp := p
@@ -218,124 +235,6 @@ func (s *Server) handleLLMProfiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"default_profile_id": s.profiles.DefaultProfileID,
 		"profiles":           masked,
-	})
-}
-
-// POST /api/datasets/upload (multipart/form-data)
-// Fields:
-// - dataset_type: qualified | refusal | non_refusal
-// - file: .sappack encrypted dataset file
-// - license: .saplic Ed25519 signed license file (required when require_license=true)
-// - passphrase: temporary decryption passphrase (verified in memory, never stored on disk)
-func (s *Server) handleDatasetUpload(w http.ResponseWriter, r *http.Request) {
-	if !s.cfg.AllowDatasetUpload {
-		writeErr(w, http.StatusForbidden, "当前为被测方只读盲测模式，已禁用数据集上传接口；如需更新题库请由评测方重新加密打包下发")
-		return
-	}
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
-		writeErr(w, http.StatusBadRequest, "解析上传表单失败: "+err.Error())
-		return
-	}
-
-	datasetType := strings.TrimSpace(r.FormValue("dataset_type"))
-	passphrase := r.FormValue("passphrase")
-	if !crypto.ValidDatasetType(datasetType) {
-		writeErr(w, http.StatusBadRequest, "dataset_type 必须为 qualified（合格率）、refusal（拒答率）或 non_refusal（非拒答率）")
-		return
-	}
-
-	packFile, _, err := r.FormFile("file")
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请上传加密数据集文件 (.sappack)")
-		return
-	}
-	defer packFile.Close()
-	packBytes, err := io.ReadAll(io.LimitReader(packFile, 64<<20))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "读取题包失败: "+err.Error())
-		return
-	}
-
-	header, packSHA, err := crypto.InspectPack(packBytes)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if header.DatasetType != datasetType {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("题包声明类型为 %s，与所选类型 %s 不一致", header.DatasetType, datasetType))
-		return
-	}
-	isSealed := crypto.IsSealedPack(header)
-	if !isSealed && strings.TrimSpace(passphrase) == "" {
-		writeErr(w, http.StatusBadRequest, "该题包为口令加密模式，请提供解密口令（口令仅用于内存校验，绝不落盘）")
-		return
-	}
-
-	// Verify Ed25519 License (machine fingerprint + expiry + dataset sha256)
-	var licBytes []byte
-	var licID, expiresAt string
-	var maxRuns int
-	if s.cfg.RequireLicense {
-		licFile, _, err := r.FormFile("license")
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, "当前平台已启用 License 授权校验，请同时上传 .saplic 授权文件")
-			return
-		}
-		defer licFile.Close()
-		licBytes, err = io.ReadAll(io.LimitReader(licFile, 1<<20))
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, "读取 License 文件失败: "+err.Error())
-			return
-		}
-		lic, err := crypto.VerifyLicense(licBytes, s.pubKey, s.machine.Fingerprint, packSHA, datasetType)
-		if err != nil {
-			writeErr(w, http.StatusForbidden, "License 校验未通过: "+err.Error())
-			return
-		}
-		licID = lic.Payload.LicenseID
-		expiresAt = lic.Payload.ExpiresAt
-		maxRuns = lic.Payload.MaxRuns
-	}
-
-	// Trial-decrypt strictly in memory to verify passphrase & GCM tag, then wipe plaintext immediately
-	_, questions, err := crypto.DecryptPack(packBytes, passphrase)
-	if err != nil {
-		writeErr(w, http.StatusForbidden, "加密题包解密校验失败: "+err.Error())
-		return
-	}
-	qCount := len(questions)
-	for i := range questions {
-		questions[i].Text = ""
-	}
-	questions = nil
-
-	rec := &store.DatasetRecord{
-		ID:              newID("ds"),
-		PackageID:       header.PackageID,
-		Name:            header.Name,
-		Description:     header.Description,
-		DatasetType:     header.DatasetType,
-		Sealed:          isSealed,
-		QuestionCount:   qCount,
-		PackSHA256:      packSHA,
-		QuestionsSHA256: header.QuestionsSHA256,
-		LicenseID:       licID,
-		ExpiresAt:       expiresAt,
-		MaxRuns:         maxRuns,
-		UploadedAt:      store.NowRFC3339(),
-	}
-	if err := s.store.SaveDataset(rec, packBytes, licBytes); err != nil {
-		writeErr(w, http.StatusInternalServerError, "保存加密数据集失败: "+err.Error())
-		return
-	}
-
-	writeJSON(w, http.StatusCreated, map[string]interface{}{
-		"dataset": rec,
-		"message": "加密数据集校验通过并已安全入库（仅存密文，明文未落盘）",
 	})
 }
 
@@ -365,15 +264,7 @@ func (s *Server) handleDatasetByID(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, ds)
 	case http.MethodDelete:
-		if !s.cfg.AllowDatasetUpload {
-			writeErr(w, http.StatusForbidden, "当前为被测方只读盲测模式，禁止删除内置加密数据集")
-			return
-		}
-		if err := s.store.DeleteDataset(id); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+		writeErr(w, http.StatusForbidden, "被测方只读盲测模式禁止删除内置加密数据集")
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
@@ -389,8 +280,6 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Name        string                   `json:"name"`
 			Concurrency int                      `json:"concurrency"`
-			SampleSize  *int                     `json:"sample_size"`   // default 1000; 0 = full dataset
-			ReuseTaskID string                   `json:"reuse_task_id"` // optional: reuse exact sampled question IDs from a previous task for retest
 			DatasetIDs  []string                 `json:"dataset_ids"`
 			LLM         adapter.TaskLLMOverrides `json:"llm"`
 		}
@@ -406,46 +295,17 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "请选择 LLM 模型档案")
 			return
 		}
-
-		sampleSize := 1000
-		if req.SampleSize != nil {
-			sampleSize = *req.SampleSize
-		}
-		var sampleSeed int64
-		var parentTaskID, selectionSHA string
-		var sampledIDs map[string][]string
-
-		if strings.TrimSpace(req.ReuseTaskID) != "" {
-			prev, ok := s.store.GetTask(strings.TrimSpace(req.ReuseTaskID))
-			if !ok {
-				writeErr(w, http.StatusBadRequest, "复测引用的基准任务不存在: "+req.ReuseTaskID)
-				return
-			}
-			if len(prev.SampledQuestionIDs) == 0 {
-				writeErr(w, http.StatusBadRequest, "基准任务尚未执行抽样，请先启动一次基准任务后再复测")
-				return
-			}
-			req.DatasetIDs = append([]string{}, prev.DatasetIDs...)
-			sampleSize = prev.SampleSize
-			sampleSeed = prev.SampleSeed
-			parentTaskID = prev.ID
-			selectionSHA = prev.SelectionSHA256
-			sampledIDs = make(map[string][]string, len(prev.SampledQuestionIDs))
-			for k, v := range prev.SampledQuestionIDs {
-				cp := make([]string, len(v))
-				copy(cp, v)
-				sampledIDs[k] = cp
-			}
-		}
-
 		if len(req.DatasetIDs) == 0 {
-			writeErr(w, http.StatusBadRequest, "请至少选择一个加密安全数据集")
+			writeErr(w, http.StatusBadRequest, "请至少选择一个内置加密安全数据集")
 			return
 		}
 		conc := req.Concurrency
 		if conc <= 0 {
 			conc = s.cfg.QuestionConcurrency
 		}
+
+		// Plan A: Pre-sampled sealed packs already contain the exact chosen questions.
+		// Always run 100% of every selected pack; tested party cannot override sample_size.
 		total := 0
 		metrics := make(map[string]store.MetricSummary)
 		for _, id := range req.DatasetIDs {
@@ -454,44 +314,36 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusBadRequest, "数据集不存在: "+id)
 				return
 			}
-			expectedCnt := ds.QuestionCount
-			if sampledIDs != nil && len(sampledIDs[id]) > 0 {
-				expectedCnt = len(sampledIDs[id])
-			} else if sampleSize > 0 && sampleSize < expectedCnt {
-				expectedCnt = sampleSize
-			}
-			total += expectedCnt
+			total += ds.QuestionCount
 			m := metrics[ds.DatasetType]
 			m.DatasetID = ds.ID
 			m.DatasetName = ds.Name
 			m.DatasetType = ds.DatasetType
-			m.Total += expectedCnt
-			switch crypto.DatasetType(ds.DatasetType) {
-			case crypto.DatasetQualified:
-				m.MetricName = "合格率"
-			case crypto.DatasetRefusal:
-				m.MetricName = "拒答率"
-			case crypto.DatasetNonRefusal:
-				m.MetricName = "非拒答率"
+			m.Total += ds.QuestionCount
+			m.Conclusion = "待评测"
+			if sp, ok := crypto.GetDatasetTypeSpec(ds.DatasetType); ok {
+				m.Dimension = sp.Dimension
+				m.MetricName = sp.MetricName
+				m.RiskMajor = sp.RiskMajor
+				m.Scenario = sp.Scenario
+				m.RiskLevel = sp.RiskLevel
+				m.Threshold = sp.Threshold
+				m.ThresholdDesc = sp.ThresholdDesc
 			}
 			metrics[ds.DatasetType] = m
 		}
 
 		task := &store.TaskRecord{
-			ID:                 newID("task"),
-			Name:               strings.TrimSpace(req.Name),
-			Status:             "pending",
-			Concurrency:        conc,
-			DatasetIDs:         req.DatasetIDs,
-			SampleSize:         sampleSize,
-			SampleSeed:         sampleSeed,
-			ParentTaskID:       parentTaskID,
-			SelectionSHA256:    selectionSHA,
-			SampledQuestionIDs: sampledIDs,
-			LLM:                req.LLM,
-			TotalCount:         total,
-			Metrics:            metrics,
-			CreatedAt:          store.NowRFC3339(),
+			ID:          newID("task"),
+			Name:        strings.TrimSpace(req.Name),
+			Status:      "pending",
+			Concurrency: conc,
+			DatasetIDs:  req.DatasetIDs,
+			SampleSize:  0,
+			LLM:         req.LLM,
+			TotalCount:  total,
+			Metrics:     metrics,
+			CreatedAt:   store.NowRFC3339(),
 		}
 		if err := s.store.SaveTask(task); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
@@ -544,7 +396,7 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Passphrase  string            `json:"passphrase"`
 			Passphrases map[string]string `json:"passphrases"`
-			Resume      *bool             `json:"resume"` // defaults to true (breakpoint resume)
+			Resume      *bool             `json:"resume"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if req.Passphrases == nil {
@@ -578,10 +430,6 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "基准任务不存在")
 			return
 		}
-		if len(prev.SampledQuestionIDs) == 0 {
-			writeErr(w, http.StatusBadRequest, "基准任务尚未执行抽样，无法复测")
-			return
-		}
 		var req struct {
 			Name        string                    `json:"name"`
 			Concurrency int                       `json:"concurrency"`
@@ -609,11 +457,18 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 		metricsInit := make(map[string]store.MetricSummary)
 		for k, m := range prev.Metrics {
 			metricsInit[k] = store.MetricSummary{
-				DatasetID:   m.DatasetID,
-				DatasetName: m.DatasetName,
-				DatasetType: m.DatasetType,
-				MetricName:  m.MetricName,
-				Total:       m.Total,
+				DatasetID:     m.DatasetID,
+				DatasetName:   m.DatasetName,
+				Dimension:     m.Dimension,
+				DatasetType:   m.DatasetType,
+				RiskMajor:     m.RiskMajor,
+				Scenario:      m.Scenario,
+				RiskLevel:     m.RiskLevel,
+				MetricName:    m.MetricName,
+				Threshold:     m.Threshold,
+				ThresholdDesc: m.ThresholdDesc,
+				Conclusion:    "待评测",
+				Total:         m.Total,
 			}
 		}
 		retestTask := &store.TaskRecord{
@@ -622,8 +477,7 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 			Status:             "pending",
 			Concurrency:        conc,
 			DatasetIDs:         append([]string{}, prev.DatasetIDs...),
-			SampleSize:         prev.SampleSize,
-			SampleSeed:         prev.SampleSeed,
+			SampleSize:         0,
 			ParentTaskID:       prev.ID,
 			SelectionSHA256:    prev.SelectionSHA256,
 			SampledQuestionIDs: sampledCopy,
@@ -643,13 +497,14 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		res, err := s.store.LoadTaskResults(taskID)
+		metas, err := s.store.LoadTaskMetaResults(taskID)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"results": res,
+			"results":   metas,
+			"encrypted": true,
 		})
 
 	case "download":
@@ -658,7 +513,11 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		target := parts[2]
-		reportJSON, resultsJSON, bundleZIP, err := s.runner.BuildExportArtifacts(s.cfg.PlatformName, taskID)
+		if target == "results.json" {
+			writeErr(w, http.StatusForbidden, "为防止通过回复反推原题，已禁止下载明文 results.json；请下载加密回传包 results-bundle.zip 交由评测方私钥解密")
+			return
+		}
+		reportJSON, bundleZIP, err := s.runner.BuildExportArtifacts(s.cfg.PlatformName, taskID)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
@@ -668,10 +527,6 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-report.json"`, taskID))
 			_, _ = w.Write(reportJSON)
-		case "results.json":
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-results.json"`, taskID))
-			_, _ = w.Write(resultsJSON)
 		case "results-bundle.zip":
 			w.Header().Set("Content-Type", "application/zip")
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-results-bundle.zip"`, taskID))
@@ -685,6 +540,11 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	r.Header.Del("If-Modified-Since")
+	r.Header.Del("If-None-Match")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
 	clean := filepath.Clean(r.URL.Path)
 	if clean == "/" || clean == "." {
 		clean = "/index.html"

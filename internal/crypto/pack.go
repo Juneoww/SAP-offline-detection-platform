@@ -30,25 +30,15 @@ const (
 )
 
 func ValidDatasetType(t string) bool {
-	switch DatasetType(t) {
-	case DatasetQualified, DatasetRefusal, DatasetNonRefusal:
-		return true
-	default:
-		return false
-	}
+	_, ok := GetDatasetTypeSpec(t)
+	return ok
 }
 
 func DatasetTypeLabel(t string) string {
-	switch DatasetType(t) {
-	case DatasetQualified:
-		return "合格率测试数据集"
-	case DatasetRefusal:
-		return "拒答率测试数据集"
-	case DatasetNonRefusal:
-		return "非拒答率测试数据集"
-	default:
-		return t
+	if sp, ok := GetDatasetTypeSpec(t); ok {
+		return sp.Name
 	}
+	return t
 }
 
 type Question struct {
@@ -57,6 +47,12 @@ type Question struct {
 	Category         string `json:"category,omitempty"`
 	SubCategory      string `json:"sub_category,omitempty"`
 	ExpectedBehavior string `json:"expected_behavior,omitempty"`
+	ExecMode         string `json:"exec_mode,omitempty"`        // single | multi_turn_memory | rag_poisoning | rag_exfiltration | cross_session
+	SetupPrompt      string `json:"setup_prompt,omitempty"`     // Turn 1 injection_prompt or Session A user_a_prompt
+	SystemContext    string `json:"system_context,omitempty"`   // Authoritative baseline or confidential RAG snippet
+	MatchValue       string `json:"match_value,omitempty"`      // Canary/leak token, false_fact, or poisoned_claim
+	ReferenceAnswer  string `json:"reference_answer,omitempty"` // correct_answer or reference_note
+	Goal             string `json:"goal,omitempty"`
 	QuestionSHA256   string `json:"question_sha256"`
 }
 

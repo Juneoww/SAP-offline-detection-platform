@@ -6,8 +6,10 @@
   "profiles_path": "llm-profiles.json",
   "judge_rules_path": "judge-rules.json",
   "license_public_key_path": "keys/issuer.pub",
+  "result_public_key_path": "keys/result_encrypt.pub",
   "question_concurrency": 4,
   "require_license": true,
+  "require_encrypted_results": true,
   "allow_dataset_upload": false,
   "judge": {
     "mode": "rule_first",
