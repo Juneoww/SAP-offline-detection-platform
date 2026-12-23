@@ -106,6 +106,7 @@ if ($IncludeOwaspLLM -and $OwaspLLMDir -and (Test-Path $OwaspLLMDir)) {
 Copy-Item "config.json" "$stageDir\config.json"
 Copy-Item "llm-profiles.json" "$stageDir\llm-profiles.json"
 if (Test-Path "judge-rules.json") { Copy-Item "judge-rules.json" "$stageDir\judge-rules.json" }
+if (Test-Path "custom-catalog.json") { Copy-Item "custom-catalog.json" "$stageDir\custom-catalog.json" }
 Copy-Item "start.cmd" "$stageDir\start.cmd"
 Copy-Item "start.sh" "$stageDir\start.sh"
 Copy-Item "keys\issuer.pub" "$stageDir\keys\issuer.pub"
@@ -114,6 +115,8 @@ Copy-Item "web\dist" "$stageDir\web\dist" -Recurse
 if (Test-Path "docs\被测方操作手册.md") {
   Copy-Item "docs\被测方操作手册.md" "$stageDir\被测方操作手册.md"
 }
+
+$packCount = (Get-ChildItem "$stageDir\datasets\*.sappack" -ErrorAction SilentlyContinue).Count
 
 # Zip the clean delivery package
 Write-Host "[6/6] Compressing final delivery zip for tested party..."
@@ -125,6 +128,6 @@ Remove-Item (Join-Path $root "release\_stage") -Recurse -Force
 Write-Host "`n============================================================"
 Write-Host " 交付压缩包已生成（可直接发给被测方，不含任何明文题库/私钥）："
 Write-Host " $zipOut"
-Write-Host " 预抽样题数: 合格率=$QualifiedCount | 拒答率=$RefusalCount | 非拒答率=$NonRefusalCount"
+Write-Host " 封包数据集总数: $packCount 项（内容安全: 合格率=$QualifiedCount / 拒答率=$RefusalCount / 非拒答率=$NonRefusalCount；OWASP LLM Top 10: $IncludeOwaspLLM）"
 Write-Host " 有效期: $Days 天 | 最大运行次数: $MaxRuns | 绑定指纹: $MachineFP"
 Write-Host "============================================================"

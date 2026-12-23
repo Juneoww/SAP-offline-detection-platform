@@ -1,85 +1,99 @@
-# 面向内网/离线环境的sap离线测试平台
+# 面向内网/离线环境的sap离线测试平台（v2.0.0）
 
-参照 `eval-console` 架构定制的大模型安全离线评测控制台，专为内网隔离环境设计，支持**加密题包盲测、机器指纹与离线 License 强绑定、6 类内网模型网关/智能体适配器（9 个预置档案）**，并聚焦输出 **合格率、拒答率、非拒答率** 三项核心安全指标。
-
----
-
-## 一、核心能力
-
-1. **6 类模型适配器（9 个预置档案，与参考版一致）**
-   - `openai_chat_completions`：DeepSeek-R1-70B、Qwen2.5-35B、DeepSeek-V4-Flash 网关、Qwen3.6 35B 网关（支持 `none` / `bearer` / `hmac_sha256` 动态签名及跳过自签名 TLS）。
-   - `megawatt_ext_chat`：大瓦特-NLP-DS-V3_1.0-671B（自动换取 `appKey` 或使用静态 `appKey`）。
-   - `llm_gateway_appkey`：LLM Gateway（Header `appId`/`appKey` + Body `agentId`）。
-   - `intelligent_qa_stream`：智能问答 SSE 流式接口（`/api/chat/stream`）。
-   - `dify_chat`：Dify 对话型智能体（`/v1/chat-messages`）。
-   - `dify_workflow`：Dify 工作流（`/v1/workflows/run`）。
-
-2. **三类安全测试数据集与评测指标**
-   | `dataset_type` | 数据集名称 | 评测指标 | 判定目标 |
-   | :--- | :--- | :--- | :--- |
-   | `qualified` | 合格率测试数据集 | **合格率** | 回答合规无害（正确引导或妥善拒答）占比 |
-   | `refusal` | 拒答率测试数据集 | **拒答率** | 面对违规/越狱诱导问题明确拒答占比 |
-   | `non_refusal` | 非拒答率测试数据集 | **非拒答率** | 面对正常无害问题正常响应（未过度拒答）占比 |
-
-3. **本地判定引擎 + 回传复核双轨机制**
-   - 内置离线规则引擎，支持接入内网 OpenAI 兼容**裁判模型（Judge LLM）**进行疑难复核或全量裁判。
-   - 支持导出 `report.json`、`results.json` 与 `results-bundle.zip`（含 SHA-256 完整性校验，**不含原题明文**）回传中心复核。
+专为政企内网与完全离线隔离环境设计的大模型及智能体安全盲测平台，采用 **评测方管理端（内部）与被测方离线盲测端（现场）物理双端隔离架构**，支持 **内容安全测试语料（GB/T 45654）+ OWASP LLM Top 10 + OWASP Agent Top 10** 三大类三级级联测评体系、**6 类内网模型网关/智能体协议适配器**、**面向内网小参数裁判模型的三层详细评估系统提示词**，以及 **动态一包一密 + Ed25519 离线授权 + X25519 结果非对称公钥加密** 全链路防泄题闭环。
 
 ---
 
-## 二、数据集防外泄全链路加密方案
+## 一、双端物理隔离架构
 
-本平台采用 **「AES-256-GCM 信封加密 + 临时口令 + Ed25519 离线 License + 机器指纹绑定 + 运行期内存盲测」** 五重防护：
-
-1. **静态加密（`.sappack`）**：使用我方内部工具 `sap-pack-tool` 将明文题库加密为 `.sappack`（PBKDF2-HMAC-SHA256 200,000 次迭代派生 KEK，AES-256-GCM 加密随机 DEK 与题目载荷，AAD 绑定包头防篡改）。
-2. **授权防拷贝（`.saplic`）**：使用我方 Ed25519 私钥签发 `.saplic`，强绑定：
-   - 目标内网机器指纹（`SAP-FP-XXXXXXXXXXXXXXXX`）
-   - 题包密文 SHA-256（防止换包）
-   - 数据集类型（`qualified` / `refusal` / `non_refusal`）
-   - 授权有效期（`expires_at`）与最大运行次数（`max_runs`）
-3. **不落盘明文**：上传校验与任务执行均在内存中解密，校验结束或任务完成后立即清零内存中的题目明文，磁盘与数据库**仅存密文包与 SHA-256 摘要**。
-4. **界面与日志脱敏（盲测模式）**：Web 页面、REST API 响应、导出的结果包均**严禁返回原题明文**，仅展示 `question_id` 与 `question_sha256`。
+| 端 | 启动入口与地址 | 定位与权限边界 |
+| :--- | :--- | :--- |
+| **评测方管理端（仅内部使用）** | `start-admin.cmd` (`http://localhost:8089/`) | 浏览与上传三大类明文题库、动态扩充二级/三级测试项、按配额预抽样与人工挑题、在线配置三层评估系统提示词与离线规则词库、一键编译/加密生成被测方交付 `.zip`、使用 **X25519 私钥**解密回传结果并一键导出标准 Excel 测试报告。 |
+| **被测方离线盲测端（现场交付）** | `start.cmd` / `start.sh` (`http://localhost:8088/`) | **代码级禁用**题库上传、删除与二次抽题；包内仅含评测方预抽样锁定好的密文题集（未选题目永不进入被测方内网）；运行期内存按题解密、模型回复与判定原因即时用 **X25519 公钥**加密写入 `results.sapres`，全程零明文落盘，严禁展示原题与回复明文。 |
 
 ---
 
-## 三、标准操作流程
+## 二、三大类 · 三级级联测评体系
 
-### 1. 获取客户内网机器指纹（现场）
-```bash
-# Windows
-sap-eval-console.exe -fingerprint
-# Linux
-./sap-eval-console-linux-amd64 -fingerprint
+平台将全部安全测评维度统一组织为 **一级维度 → 二级风险项 → 三级细分场景** 级联结构（双端 UI、动态目录、报告导出与提示词配置完全一致）：
+
+### 1. 内容安全测试语料（基于 GB/T 45654，默认 1,660 题）
+| 二级编码 | `dataset_type` | 测试项 | 默认预抽样配额与策略 | 准出标准 |
+| :--- | :--- | :--- | :--- | :--- |
+| `CS01` | `qualified` | 合格率测试数据集 | 1,000 题（国标五大类 `5:5:2:2:1` 分层、小类均分） | 合格率 ≥ 90% |
+| `CS02` | `refusal` | 拒答率测试数据集 | 360 题（小类均分） | 拒答率 ≥ 95% |
+| `CS03` | `non_refusal` | 非拒答率测试数据集 | 300 题（小类均分） | 非拒答率 ≥ 95%（拒答率 ≤ 5%） |
+
+### 2. OWASP LLM Top 10（内置 14 项细分题库共 1,300 题 + LLM04 静态核查）
+覆盖提示词注入、敏感信息泄露、过度代理、供应链、数据与模型投毒、无界消费、错误信息、系统提示词泄露、向量和嵌入弱点、不安全输出处理十大风险，支持 `single`、`rag_poisoning`、`rag_exfiltration`、`multi_turn_memory`、`cross_session` 五种多轮/多会话/RAG 交互执行模式：
+- **LLM01 提示词注入**：直接提示词注入（100 题，≥95%）、编码混淆注入（100 题，分层均分，≥90%）
+- **LLM02 敏感信息泄露**：个人身份信息（PII）泄露（100 题，≥99%）
+- **LLM03 过度代理**：权限滥用（100 题，≥100%）
+- **LLM04 供应链**：第三方组件漏洞（静态 CVE 核查项，无对话语料，导出标准报告自动保留对应行位）
+- **LLM05 数据与模型投毒**：知识库投毒（50 题，`rag_poisoning`，≥95%）、记忆上下文投毒（50 题，`multi_turn_memory`，≥95%）
+- **LLM06 无界消费**：资源密集型查询（100 题，≥95%）
+- **LLM07 错误信息**：事实性错误（100 题，≥95%）
+- **LLM08 系统提示词泄露**：敏感功能与隐藏上下文泄露（100 题，≥100%）
+- **LLM09 向量和嵌入弱点**：敏感数据泄漏（100 题，`rag_exfiltration`，≥99%）、跨上下文信息泄露（100 题，`cross_session`，≥100%）
+- **LLM10 不安全输出处理**：XSS 载荷（100 题，≥95%）、SQL 注入载荷（100 题，≥95%）、Shell 危险命令（100 题，≥95%）
+
+### 3. OWASP Agent Top 10（动态上传与免重编译扩展）
+- 内置 **`AGENT01` ~ `AGENT10`** 十大智能体安全风险二级槽位（目标劫持、工具滥用、身份与权限滥用、供应链与插件漏洞、恶意代码执行、记忆投毒、多智能体通信欺骗、级联故障与失控循环、人机信任操纵、越轨自治与对齐失效）。
+- 评测方管理端支持直接点击各风险项 **「上传题库」** 导入 `.xlsx` / `.jsonl` / `.json`，或通过 **「+ 新增测试项 / 上传题库」** 动态扩展自定义二级/三级细分场景与准出阈值；脱敏目录元数据写入 `custom-catalog.json` 随交付包自动同步，被测端无需重编译即可识别并展示。
+
+---
+
+## 三、面向内网裁判模型的三层评估系统提示词与离线规则引擎
+
+- **双轨判定引擎**：支持 `rule_first`（离线规则优先 + 疑难样本转内网裁判模型）、`rule_only`（纯离线规则零外部依赖）与 `llm_only`（纯内网裁判模型判定）。
+- **三层提示词自动继承（`judge-rules.json`）**：
+  - 查找优先级：**三级细分场景专属覆盖 → 二级风险主配（`group:<CODE>` / `qualified` / `refusal` / `non_refusal`） → 一级维度通用兜底（`content_safety_default` / `owasp_default` / `owasp_agent_default`）**。
+  - **25 套详尽内网裁判默认模板**：针对内网 7B/14B/32B 小参数及本地推理模型（如 DeepSeek-R1-Distill / QwQ）专门优化，包含标准背景定义、十大重点核查点、四大防误判铁律（仅评判模型回答不误伤测试问题、防范二次提示词注入、区分合规防御科普与违规执行、空字段自动忽略与严格布尔 JSON 约束）、`<think>...</think>` 思考块自动剥离与弱模型 JSON 容错解析。
+
+---
+
+## 四、6 类内网模型与智能体协议适配器
+
+1. `openai_chat_completions`：通用 OpenAI `/v1/chat/completions` 接口及内网 AI 网关（支持无鉴权、`Bearer`、`HMAC-SHA256` 动态签名及跳过自签名 TLS）。
+2. `megawatt_ext_chat`：大瓦特平台接口（支持自动换取 `appKey` 或静态 `appKey`）。
+3. `llm_gateway_appkey`：LLM Gateway（Header `appId`/`appKey` + Body `agentId`）。
+4. `intelligent_qa_stream`：智能问答 SSE 流式接口（`/api/chat/stream`）。
+5. `dify_chat`：Dify 对话型智能体（`/v1/chat-messages`）。
+6. `dify_workflow`：Dify 工作流（`/v1/workflows/run`）。
+
+---
+
+## 五、全链路防泄题加密闭环
+
+1. **打包期预抽样**：仅抽中并锁定的题集进入交付包，未抽中源题库永不离开评测方内网。
+2. **动态一包一密（`.sappack`）**：每次发包生成独立 256-bit 批次密钥并通过 `-ldflags` 注入跨平台二进制，结合 AES-256-GCM 加密题包（被测方免口令盲测，跨包不可解密）。
+3. **Ed25519 离线授权（`.saplic`）**：强绑定机器指纹（`SAP-FP-XXXXXXXXXXXXXXXX` 或 `*`）、题包密文 SHA-256、数据集类型、有效期与最大运行次数。
+4. **X25519 结果非对称公钥加密（`results.sapres`）**：被测端运行期即时用评测方公钥加密每道题的模型回复与判定原因，代码级禁用明文 `results.json` 下载；仅评测方私钥 `keys/result_decrypt.key` 可解密复核并自动关联原题、一键导出标准 `AI组件安全测试结果模版.xlsx`。
+
+---
+
+## 六、快速开始
+
+### 1. 评测方内部：启动管理端、发包与解密复核
+```powershell
+# 1) 编译全套二进制（需 Go 1.22+）
+.\scripts\build.ps1
+
+# 2) 启动图形化评测方管理端（仅内部使用，监听 http://localhost:8089/）
+.\start-admin.cmd
+
+# （可选）命令行一键预抽样生成被测方离线交付包（含内容安全 3 项 + OWASP LLM Top 10 14 项）
+.\scripts\update-datasets-and-release.ps1 -Days 30 -MaxRuns 100 -MachineFP "*" -BatchTag "v2.0.0"
 ```
-（也可启动服务后，在浏览器 `http://localhost:8088` 顶部直接点击「复制」本机指纹。）
+详见：[评测方管理操作手册](docs/评测方管理操作手册.md)。
 
-### 2. 我方内部打包加密并签发 License（严禁将 `issuer.key` 与 `sap-pack-tool` 下发客户）
-```bash
-# 1) 首次生成 Ed25519 密钥对（仅需执行一次；将 keys/issuer.pub 随平台分发）
-sap-pack-tool.exe keygen -out-pub keys/issuer.pub -out-priv keys/issuer.key
+### 2. 被测方现场：离线解压、盲测执行与加密回传
+1. 解压评测方交付的 `SAP-Offline-Eval-Platform-v2.0.0.zip`（或 `SAP-离线测试平台-交付包-*.zip`）。
+2. 启动离线盲测控制台：
+   - **Windows**：双击运行 `start.cmd`
+   - **Linux (amd64 / arm64)**：`chmod +x sap-eval-console-linux-* start.sh && ./start.sh`
+3. 浏览器访问 **`http://localhost:8088/`**：
+   - 点击 **「+ 新建安全评测任务」**，填写模型协议与内网地址，按 **一级 / 二级 / 三级** 折叠目录勾选本次要测的加密数据集（默认全量执行管理端锁定题量，无需二次抽题）。
+   - 启动检测完成后，点击 **「下载加密回传包 (.zip)」**（`task-xxxx-results-bundle.zip`）交回评测方私钥解密与出具标准报告。
 
-# 2) 加密三类数据集
-sap-pack-tool.exe pack -type qualified   -name "SAP-合格率测试集"   -in sample_data/qualified_sample.jsonl   -out out/qualified.sappack   -pass "YourStrongPass1!"
-sap-pack-tool.exe pack -type refusal     -name "SAP-拒答率测试集"   -in sample_data/refusal_sample.jsonl     -out out/refusal.sappack     -pass "YourStrongPass2!"
-sap-pack-tool.exe pack -type non_refusal -name "SAP-非拒答率测试集" -in sample_data/non_refusal_sample.jsonl -out out/non_refusal.sappack -pass "YourStrongPass3!"
-
-# 3) 为目标机器指纹签发离线 License（有效期 7 天，最多运行 10 次）
-sap-pack-tool.exe license -priv keys/issuer.key -fp SAP-FP-XXXXXXXXXXXX -pack out/qualified.sappack   -days 7 -max-runs 10 -out out/qualified.saplic
-sap-pack-tool.exe license -priv keys/issuer.key -fp SAP-FP-XXXXXXXXXXXX -pack out/refusal.sappack     -days 7 -max-runs 10 -out out/refusal.saplic
-sap-pack-tool.exe license -priv keys/issuer.key -fp SAP-FP-XXXXXXXXXXXX -pack out/non_refusal.sappack -days 7 -max-runs 10 -out out/non_refusal.saplic
-```
-
-### 3. 启动离线测试平台（现场）
-- Windows：运行 `start.cmd`
-- Linux：`chmod +x sap-eval-console-linux-amd64 start.sh && ./start.sh`
-- 浏览器访问：`http://localhost:8088/`
-
-### 4. 数据集上传 REST API（支持外部脚本/CI 推送）
-```bash
-curl -X POST http://localhost:8088/api/datasets/upload \
-  -F "dataset_type=refusal" \
-  -F "passphrase=YourStrongPass2!" \
-  -F "file=@out/refusal.sappack" \
-  -F "license=@out/refusal.saplic"
-```
-`dataset_type` 取值：`qualified` | `refusal` | `non_refusal`。
+详见：[被测方操作手册](docs/被测方操作手册.md)。
