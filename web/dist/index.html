@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>面向内网/离线环境的sap离线测试平台</title>
-  <link rel="stylesheet" href="/app.css?v=20261223v1" />
+  <link rel="stylesheet" href="/app.css?v=20261223v2" />
 </head>
 <body>
   <header class="topbar">
@@ -44,7 +44,7 @@
       <div class="panel-header">
         <div>
           <h2>安全评测任务</h2>
-          <p class="muted">内置 6 类协议适配器，题库由评测方预抽样加密封包；运行期内存按题解密、模型回复与判定原因即时公钥加密落盘，全程防泄题。</p>
+          <p class="muted">内置 7 类协议适配器（含通用 HTTP/SSE 自定义模板），题库由评测方预抽样加密封包；运行期内存按题解密、模型回复与判定原因即时公钥加密落盘，全程防泄题。</p>
         </div>
         <div class="actions">
           <button class="btn" id="btn-refresh-tasks">刷新</button>
@@ -195,7 +195,7 @@
         </div>
 
         <div class="form-row">
-          <label>选择被测模型接入协议（内置 6 类适配器）*</label>
+          <label>选择被测模型接入协议（内置 7 类适配器）*</label>
           <select id="t-profile" required></select>
           <div class="muted small" id="t-profile-notes"></div>
         </div>
@@ -207,7 +207,7 @@
 
         <div id="adapter-dynamic-fields" class="grid-2"></div>
 
-        <div class="form-row">
+        <div class="form-row" id="row-extra-json">
           <label>扩展请求参数 JSON（可选，将合并到请求体）</label>
           <textarea id="t-extra-json" rows="2" placeholder='例如：{"inputs": {"user_id": "test"}}'></textarea>
         </div>
@@ -244,6 +244,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=20261223v1"></script>
+  <script src="/app.js?v=20261223v2"></script>
 </body>
 </html>

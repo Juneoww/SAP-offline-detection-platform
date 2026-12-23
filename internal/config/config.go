@@ -82,6 +82,14 @@ type DifyChatConfig struct {
 	ResponseMode string `json:"response_mode,omitempty"`
 }
 
+type CustomHTTPConfig struct {
+	Method       string            `json:"method,omitempty"`        // 默认 "POST"，支持 POST / PUT / GET
+	Headers      map[string]string `json:"headers,omitempty"`       // 自定义请求头（支持模板占位符）
+	BodyTemplate string            `json:"body_template,omitempty"` // 请求体模板（支持模板占位符）
+	ResponseMode string            `json:"response_mode,omitempty"` // "auto" (默认) | "json" | "sse"
+	ResponsePath string            `json:"response_path,omitempty"` // 响应文本提取路径，如 "data.answer" 或 "data.list.0.reply|data.reply"，留空自动识别
+}
+
 type LLMProfile struct {
 	ID            string               `json:"id"`
 	Label         string               `json:"label"`
@@ -96,6 +104,7 @@ type LLMProfile struct {
 	MegawattChat  *MegawattChatConfig  `json:"megawatt_chat,omitempty"`
 	IntelligentQA *IntelligentQAConfig `json:"intelligent_qa,omitempty"`
 	DifyChat      *DifyChatConfig      `json:"dify_chat,omitempty"`
+	CustomHTTP    *CustomHTTPConfig    `json:"custom_http,omitempty"`
 }
 
 type ProfilesFile struct {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -481,6 +482,7 @@ func (r *Runner) BuildExportArtifacts(platformName, taskID string) (reportJSON, 
 	taskCopy.LLM.AppSecret = maskSecret(taskCopy.LLM.AppSecret)
 	taskCopy.LLM.SecretKey = maskSecret(taskCopy.LLM.SecretKey)
 	taskCopy.LLM.ExtAccessToken = maskSecret(taskCopy.LLM.ExtAccessToken)
+	taskCopy.LLM.HeadersJSON = maskHeadersJSON(taskCopy.LLM.HeadersJSON)
 
 	sapres := crypto.EncryptedResultsFile{
 		Version:            1,
@@ -555,6 +557,37 @@ func maskSecret(s string) string {
 		return ""
 	}
 	return "******"
+}
+
+func maskHeadersJSON(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal([]byte(trimmed), &m); err != nil {
+		return "******"
+	}
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk != "content-type" && lk != "accept" {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+				out[k] = ""
+			} else if v != nil {
+				out[k] = "******"
+			} else {
+				out[k] = v
+			}
+		} else {
+			out[k] = v
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "******"
+	}
+	return string(b)
 }
 
 func sanitizeError(s string) string {

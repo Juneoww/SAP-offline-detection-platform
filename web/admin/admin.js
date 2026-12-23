@@ -6,6 +6,7 @@ const adminState = {
   staticRows: [],        // []TemplateStaticRow
   activeFilterDim: "all", // "all" | "content_safety" | "owasp_llm_top10" | "owasp_agent_top10"
   collapsedNodes: new Set(), // node keys like "l1:content_safety", "l2:LLM01"
+  treeInitDone: false,
   cardState: {},         // dt -> { enabled, name, mode, sample_size }
   summaries: {},         // dt -> DatasetSummary
   lockedSelections: {},  // dt -> { selected_ids, stats, seed, exclude_ids, custom_sub_quotas }
@@ -86,6 +87,13 @@ async function loadInfo() {
   adminState.staticRows = info.template_static_rows || [];
   adminState.defaultPrompts = info.default_llm_prompts || {};
   adminState.catalogMap = {};
+
+  if (!adminState.treeInitDone && adminState.dimensions.length > 0) {
+    adminState.treeInitDone = true;
+    for (const d of adminState.dimensions) {
+      adminState.collapsedNodes.add(`l1:${d.id}`);
+    }
+  }
 
   for (const sp of adminState.catalog) {
     adminState.catalogMap[sp.id] = sp;
@@ -441,20 +449,28 @@ function renderCardStatsHTML(dt) {
 
 function bindTreeEvents() {
   // Collapse / Expand toggles (Level 1 & Level 2)
+  const toggleByBtn = (btn) => {
+    const key = btn.dataset.key;
+    const body = document.querySelector(`[data-body="${key}"]`);
+    if (!body) return;
+    if (adminState.collapsedNodes.has(key)) {
+      adminState.collapsedNodes.delete(key);
+      body.classList.remove("hidden");
+      btn.textContent = "▾";
+    } else {
+      adminState.collapsedNodes.add(key);
+      body.classList.add("hidden");
+      btn.textContent = "▸";
+    }
+  };
   document.querySelectorAll(".adm-toggle").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const key = btn.dataset.key;
-      const body = document.querySelector(`[data-body="${key}"]`);
-      if (!body) return;
-      if (adminState.collapsedNodes.has(key)) {
-        adminState.collapsedNodes.delete(key);
-        body.classList.remove("hidden");
-        btn.textContent = "▾";
-      } else {
-        adminState.collapsedNodes.add(key);
-        body.classList.add("hidden");
-        btn.textContent = "▸";
-      }
+    btn.addEventListener("click", () => toggleByBtn(btn));
+  });
+  document.querySelectorAll(".adm-l1-head, .adm-l2-head").forEach((head) => {
+    head.addEventListener("click", (e) => {
+      if (e.target.closest("label, input, button, .actions")) return;
+      const btn = head.querySelector(".adm-toggle");
+      if (btn) toggleByBtn(btn);
     });
   });
 
@@ -1146,6 +1162,7 @@ function ensurePromptCollapseDefaults() {
   adminState.promptCollapsed.add("pl1def:content_safety");
 
   for (const dim of adminState.dimensions) {
+    adminState.promptCollapsed.add(`pl1:${dim.id}`);
     if (dim.id === "content_safety") continue;
     const groups = buildPromptGroupsForDim(dim.id);
     let firstCorpusExpanded = false;
@@ -1484,6 +1501,7 @@ document.getElementById("btn-prompt-expand-all")?.addEventListener("click", () =
 
 document.getElementById("btn-prompt-collapse-all")?.addEventListener("click", () => {
   for (const dim of adminState.dimensions) {
+    adminState.promptCollapsed.add(`pl1:${dim.id}`);
     adminState.promptCollapsed.add(`pl1def:${dim.id}`);
     for (const g of buildPromptGroupsForDim(dim.id)) {
       if (g.items.length > 0) adminState.promptCollapsed.add(`pl2:${g.code}`);

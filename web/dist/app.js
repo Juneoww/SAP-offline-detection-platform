@@ -188,16 +188,133 @@ function renderAdapterFields() {
     fields.push({ id: "f-token", label: "Dify API Token (Bearer)", type: "password", val: "" });
     fields.push({ id: "f-user", label: "user", val: p.dify_chat?.user || "sap-eval" });
     fields.push({ id: "f-response-mode", label: "response_mode (blocking/streaming)", val: p.dify_chat?.response_mode || "blocking" });
+  } else if (p.adapter === "custom_http_template") {
+    const ch = p.custom_http || {};
+    const nonDefaultHeaders = {};
+    if (ch.headers) {
+      for (const [hk, hv] of Object.entries(ch.headers)) {
+        if (hk.toLowerCase() !== "content-type") nonDefaultHeaders[hk] = hv;
+      }
+    }
+    const headersInit = Object.keys(nonDefaultHeaders).length > 0 ? JSON.stringify(nonDefaultHeaders, null, 2) : "";
+    const defaultBodyTpl =
+      ch.body_template ||
+      '{\n  "query": "{{prompt}}",\n  "sessionId": "{{session_id}}",\n  "userId": "{{user}}"\n}';
+
+    fields.push({
+      id: "f-http-method",
+      label: "请求方法 (HTTP Method)",
+      kind: "select",
+      val: (ch.method || "POST").toUpperCase(),
+      options: [
+        { value: "POST", label: "POST（默认）" },
+        { value: "PUT", label: "PUT" },
+        { value: "GET", label: "GET（无请求体，可在 URL 中使用占位符）" },
+      ],
+    });
+    fields.push({
+      id: "f-response-mode",
+      label: "响应解析模式",
+      kind: "select",
+      val: ch.response_mode || "auto",
+      options: [
+        { value: "auto", label: "auto（自动识别 JSON / SSE 流式）" },
+        { value: "json", label: "json（普通 JSON 或纯文本）" },
+        { value: "sse", label: "sse（SSE 流式 text/event-stream）" },
+      ],
+    });
+    fields.push({
+      id: "f-response-path",
+      label: "响应文本提取路径（可选，多路径用 | 兜底）",
+      val: ch.response_path || "",
+      placeholder: "留空自动提取；如 data.answer / data.list.0.reply / choices.0.delta.content",
+    });
+    fields.push({
+      id: "f-token",
+      label: "Bearer Token / API Key（可选，亦可 {{token}} 引用）",
+      type: "password",
+      val: "",
+      placeholder: "留空则不加默认 Authorization 头",
+    });
+    fields.push({ id: "f-user", label: "用户标识 {{user}}", val: "sap-eval" });
+    fields.push({
+      id: "f-session-id",
+      label: "固定会话 {{session_id}}（留空按题/多轮自动生成）",
+      val: "",
+      placeholder: "留空按题自动生成独立会话 ID",
+    });
+    fields.push({
+      id: "f-headers-json",
+      label: "自定义请求头 Headers JSON（可选，支持占位符）",
+      kind: "textarea",
+      rows: 2,
+      span2: true,
+      mono: true,
+      val: headersInit,
+      placeholder: '例如：{"X-Api-Key": "{{token}}", "X-Tenant-Id": "1001"}',
+    });
+    fields.push({
+      id: "f-body-template",
+      label: "请求体模板 Body Template（支持占位符）",
+      kind: "textarea",
+      rows: 6,
+      span2: true,
+      mono: true,
+      presets: true,
+      val: defaultBodyTpl,
+      placeholder: '{"query": "{{prompt}}", "sessionId": "{{session_id}}"}',
+      hint: "可用占位符：{{prompt}}（当前问题，自动 JSON 转义）、{{messages_json}}（完整多轮消息数组，勿加引号）、{{system_context}}（系统/RAG 上下文）、{{session_id}}、{{user}}、{{question_id}}、{{model}}、{{token}}、{{timestamp}}",
+    });
+  }
+
+  const rowExtra = document.getElementById("row-extra-json");
+  if (rowExtra) {
+    rowExtra.classList.toggle("hidden", p.adapter === "custom_http_template");
   }
 
   box.innerHTML = fields
-    .map(
-      (f) => `<div class="form-row">
+    .map((f) => {
+      const cls = `form-row${f.span2 ? " span-2" : ""}`;
+      const monoCls = f.mono ? ' class="mono-input"' : "";
+      let ctrl = "";
+      if (f.kind === "select") {
+        ctrl = `<select id="${f.id}">${(f.options || [])
+          .map((o) => `<option value="${esc(o.value)}"${o.value === f.val ? " selected" : ""}>${esc(o.label)}</option>`)
+          .join("")}</select>`;
+      } else if (f.kind === "textarea") {
+        const presetHtml = f.presets
+          ? `<div class="tpl-presets">
+              <button type="button" class="btn btn-xs" data-tpl-preset="qa">示例1：通用自研问答 JSON</button>
+              <button type="button" class="btn btn-xs" data-tpl-preset="messages">示例2：OpenAI / 多轮 messages 数组</button>
+              <button type="button" class="btn btn-xs" data-tpl-preset="workflow">示例3：Dify / 工作流自定义变量</button>
+            </div>`
+          : "";
+        ctrl = `${presetHtml}<textarea id="${f.id}" rows="${f.rows || 3}"${monoCls} placeholder="${esc(f.placeholder || "")}">${esc(f.val)}</textarea>`;
+      } else {
+        ctrl = `<input type="${f.type || "text"}" id="${f.id}" value="${esc(f.val)}" placeholder="${esc(f.placeholder || "")}"${monoCls} />`;
+      }
+      const hintHtml = f.hint ? `<div class="muted small" style="margin-top:4px;">${esc(f.hint)}</div>` : "";
+      return `<div class="${cls}">
         <label>${esc(f.label)}</label>
-        <input type="${f.type || "text"}" id="${f.id}" value="${esc(f.val)}" />
-      </div>`
-    )
+        ${ctrl}
+        ${hintHtml}
+      </div>`;
+    })
     .join("");
+
+  const CUSTOM_BODY_PRESETS = {
+    qa: '{\n  "query": "{{prompt}}",\n  "sessionId": "{{session_id}}",\n  "userId": "{{user}}"\n}',
+    messages: '{\n  "model": "{{model}}",\n  "messages": {{messages_json}},\n  "stream": false\n}',
+    workflow: '{\n  "inputs": {\n    "question": "{{prompt}}"\n  },\n  "response_mode": "blocking",\n  "user": "{{user}}"\n}',
+  };
+  box.querySelectorAll("[data-tpl-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ta = document.getElementById("f-body-template");
+      if (ta && CUSTOM_BODY_PRESETS[btn.dataset.tplPreset]) {
+        ta.value = CUSTOM_BODY_PRESETS[btn.dataset.tplPreset];
+      }
+    });
+  });
 }
 document.getElementById("t-profile").addEventListener("change", renderAdapterFields);
 
@@ -759,6 +876,10 @@ document.getElementById("create-task-form").addEventListener("submit", async (e)
       llm_secret_key: val("f-secret-key"),
       llm_component_code: val("f-component-code"),
       llm_extra_json: val("t-extra-json"),
+      llm_http_method: val("f-http-method"),
+      llm_headers_json: val("f-headers-json"),
+      llm_body_template: val("f-body-template"),
+      llm_response_path: val("f-response-path"),
     },
   };
   try {

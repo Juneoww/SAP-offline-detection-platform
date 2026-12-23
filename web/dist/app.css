@@ -390,3 +390,15 @@ code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; font-family: C
   font-size: 12px;
   margin-bottom: 8px;
 }
+.span-2 { grid-column: 1 / -1; }
+.mono-input {
+  font-family: Consolas, Monaco, "Courier New", monospace !important;
+  font-size: 12px !important;
+  line-height: 1.45;
+}
+.tpl-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}

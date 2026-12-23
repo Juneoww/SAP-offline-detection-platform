@@ -230,6 +230,20 @@ func (s *Server) handleLLMProfiles(w http.ResponseWriter, r *http.Request) {
 		if cp.Auth.AppSecret != "" {
 			cp.Auth.AppSecret = "******"
 		}
+		if cp.CustomHTTP != nil && len(cp.CustomHTTP.Headers) > 0 {
+			chCopy := *cp.CustomHTTP
+			hdrCopy := make(map[string]string, len(cp.CustomHTTP.Headers))
+			for k, v := range cp.CustomHTTP.Headers {
+				lk := strings.ToLower(strings.TrimSpace(k))
+				if v != "" && lk != "content-type" && lk != "accept" {
+					hdrCopy[k] = "******"
+				} else {
+					hdrCopy[k] = v
+				}
+			}
+			chCopy.Headers = hdrCopy
+			cp.CustomHTTP = &chCopy
+		}
 		masked = append(masked, cp)
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{

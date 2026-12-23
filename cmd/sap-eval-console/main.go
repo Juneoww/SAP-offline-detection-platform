@@ -99,7 +99,7 @@ func main() {
 	log.Printf(" %s（被测方只读盲测端）", cfg.PlatformName)
 	log.Printf(" 监听地址: http://localhost%s", cfg.Addr)
 	log.Printf(" 本机指纹: %s", machine.Fingerprint)
-	log.Printf(" 模型档案: %d 个预置档案（6类适配器）", len(profiles.Profiles))
+	log.Printf(" 模型档案: %d 个预置档案（7类适配器）", len(profiles.Profiles))
 	log.Printf(" License强校验: %v | 结果公钥加密: %v", len(pubKey) == ed25519.PublicKeySize, resultPubKey != nil)
 	log.Printf("============================================================")
 

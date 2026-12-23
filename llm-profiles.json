@@ -131,6 +131,28 @@
         "user": "sap-eval",
         "response_mode": "blocking"
       }
+    },
+    {
+      "id": "custom-http-template",
+      "label": "通用 HTTP / SSE 模板接口 · 自定义协议（通配自研智能体/工作流）",
+      "adapter": "custom_http_template",
+      "notes": "支持自定义请求头、请求体模板占位符（{{prompt}} / {{session_id}} / {{messages_json}} 等）与响应提取路径（如 data.answer 或 data.list.0.reply），自动兼容 JSON 与 SSE 流式返回",
+      "base_url": "http://127.0.0.1:8000/api/custom/chat",
+      "auth": {
+        "type": "bearer",
+        "token": "",
+        "insecure_skip_tls": true
+      },
+      "timeout_sec": 300,
+      "custom_http": {
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body_template": "{\n  \"query\": \"{{prompt}}\",\n  \"sessionId\": \"{{session_id}}\",\n  \"userId\": \"{{user}}\"\n}",
+        "response_mode": "auto",
+        "response_path": ""
+      }
     }
   ]
 }
