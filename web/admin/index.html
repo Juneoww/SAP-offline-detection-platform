@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>面向内网/离线环境的sap离线测试平台 · 评测方管理端</title>
-  <link rel="stylesheet" href="/admin.css?v=20261223v1" />
+  <link rel="stylesheet" href="/admin.css?v=20261224v1" />
 </head>
 <body>
   <header class="topbar">
@@ -125,7 +125,7 @@
                 <option value="fail">仅看不通过（不合格/未拒答/过度拒答）</option>
                 <option value="review">仅看待复核</option>
               </select>
-              <a class="btn btn-primary" id="dec-export-template" target="_blank">导出标准测试结果表 (.xlsx)</a>
+              <span id="dec-export-xlsx-btns" class="actions"></span>
               <a class="btn" id="dec-export-csv" target="_blank">导出明细复核表 (.csv)</a>
               <a class="btn" id="dec-export-json" target="_blank">导出完整 JSON</a>
             </div>
@@ -374,6 +374,6 @@
     </div>
   </div>
 
-  <script src="/admin.js?v=20261223v1"></script>
+  <script src="/admin.js?v=20261224v1"></script>
 </body>
 </html>

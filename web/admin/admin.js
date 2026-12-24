@@ -1006,7 +1006,6 @@ function renderDecryptedSession() {
   document.getElementById("dec-integrity").innerHTML = sess.integrity_ok
     ? `<span style="color:var(--ok);">✓ ${esc(sess.integrity_note)}</span>`
     : `<span style="color:var(--danger);font-weight:700;">✗ ${esc(sess.integrity_note)}</span>`;
-  document.getElementById("dec-export-template").href = `/api/admin/decrypted/${sess.session_id}/export?format=template_xlsx`;
   document.getElementById("dec-export-csv").href = `/api/admin/decrypted/${sess.session_id}/export?format=csv`;
   document.getElementById("dec-export-json").href = `/api/admin/decrypted/${sess.session_id}/export?format=json`;
 
@@ -1020,9 +1019,34 @@ function renderDecryptedSession() {
     byDim[dim] = byDim[dim] || [];
     byDim[dim].push(m);
   }
+  const DIM_SHORT = {
+    content_safety: "内容安全",
+    owasp_llm_top10: "OWASP LLM",
+    owasp_agent_top10: "OWASP Agent",
+  };
+  const testedDims = adminState.dimensions.filter((d) => byDim[d.id] && byDim[d.id].length > 0);
+  const xlsxBtnsBox = document.getElementById("dec-export-xlsx-btns");
+  if (xlsxBtnsBox) {
+    if (testedDims.length > 1) {
+      const zipBtn = `<a class="btn btn-primary" href="/api/admin/decrypted/${esc(sess.session_id)}/export?format=template_xlsx_zip" target="_blank">打包下载分大类结果表 (.zip · ${testedDims.length}表)</a>`;
+      const eachBtns = testedDims
+        .map((d) => {
+          const shortName = DIM_SHORT[d.id] || d.name;
+          return `<a class="btn" href="/api/admin/decrypted/${esc(sess.session_id)}/export?format=template_xlsx&dim=${esc(d.id)}" target="_blank">📥 ${esc(shortName)} (.xlsx)</a>`;
+        })
+        .join("");
+      xlsxBtnsBox.innerHTML = zipBtn + eachBtns;
+    } else if (testedDims.length === 1) {
+      const d = testedDims[0];
+      const shortName = DIM_SHORT[d.id] || d.name;
+      xlsxBtnsBox.innerHTML = `<a class="btn btn-primary" href="/api/admin/decrypted/${esc(sess.session_id)}/export?format=template_xlsx&dim=${esc(d.id)}" target="_blank">导出${esc(shortName)}结果表 (.xlsx)</a>`;
+    } else {
+      xlsxBtnsBox.innerHTML = "";
+    }
+  }
+
   mBox.className = "dec-dim-groups";
-  mBox.innerHTML = adminState.dimensions
-    .filter((d) => byDim[d.id] && byDim[d.id].length > 0)
+  mBox.innerHTML = testedDims
     .map((d) => {
       const items = byDim[d.id];
       const metCnt = items.filter((m) => m.standard_met).length;
@@ -1049,7 +1073,10 @@ function renderDecryptedSession() {
         <div class="adm-l1-head">
           <span class="badge badge-level-1">一级</span>
           <strong>${esc(d.name)}</strong>
-          <span class="badge badge-ok" style="margin-left:auto;">达标 ${metCnt} / ${items.length} 项</span>
+          <div class="actions" style="margin-left:auto; gap:8px;">
+            <span class="badge badge-ok">达标 ${metCnt} / ${items.length} 项</span>
+            <a class="btn btn-xs" href="/api/admin/decrypted/${esc(sess.session_id)}/export?format=template_xlsx&dim=${esc(d.id)}" target="_blank">导出本类结果表 (.xlsx)</a>
+          </div>
         </div>
         <div class="adm-l1-body"><div class="metrics-grid" style="margin:0;">${cards}</div></div>
       </div>`;
